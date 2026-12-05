@@ -1279,7 +1279,21 @@ public class Main extends Activity {
         answer("{\"sending\":" + (done + 1) + ",\"of\":" + files.size() + ",\"name\":" + Link.quote(name) + "}");
         try (InputStream in = cr.openInputStream(u)) {
           if (in == null) throw new IOException("unreadable");
-          Link.Reply r = Link.upload(host, pin, token, name, in, size);
+          java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+          try (InputStream source = cr.openInputStream(u)) {
+            if (source == null) throw new IOException("unreadable");
+            byte[] block = new byte[1024 * 1024];
+            for (int count; (count = source.read(block)) > 0;) digest.update(block, 0, count);
+          }
+          StringBuilder checksum = new StringBuilder();
+          for (byte value : digest.digest()) checksum.append(String.format("%02x", value & 255));
+          String transferId = Link.fingerprint((name + "\n" + size + "\n" + checksum).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+          String sendingName = name;
+          int sendingNumber = done + 1;
+          Link.Reply r = Link.uploadResumable(host, pin, token, name, in, size,
+              transferId, checksum.toString(), (saved, total) -> answer("{\"sending\":" + sendingNumber
+                  + ",\"of\":" + files.size() + ",\"name\":" + Link.quote(sendingName)
+                  + ",\"saved\":" + saved + ",\"total\":" + total + "}"));
           if (r.status != 200) {
             error = Link.said(r);
             break;
@@ -1287,6 +1301,9 @@ public class Main extends Activity {
           done++;
         } catch (Link.Failure f) {
           error = f.getMessage();
+          break;
+        } catch (java.security.NoSuchAlgorithmException e) {
+          error = "This device cannot check the file checksum.";
           break;
         } catch (IOException | RuntimeException e) {
           error = "This device could not read " + name + ".";
@@ -1356,6 +1373,18 @@ public class Main extends Activity {
         JSONObject hub = new JSONObject(r.body);
         JSONObject entry = computer(host);
         if (entry != null) {
+          // Only a paired hub lists its other addresses; merge them, never wipe saved ones.
+          JSONArray addresses = hub.optJSONArray("addresses");
+          if (addresses != null && addresses.length() > 0) {
+            java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+            for (JSONArray list : new JSONArray[] {addresses, entry.optJSONArray("alts")}) {
+              for (int i = 0; list != null && i < list.length(); i++) {
+                String address = list.optString(i, "");
+                if (!address.isEmpty() && seen.size() < 16) seen.add(address);
+              }
+            }
+            entry.put("alts", new JSONArray(seen));
+          }
           entry.put("name", hub.optString("computer", entry.optString("name")));
           entry.put("may", hub.optJSONArray("may") == null ? new JSONArray() : hub.optJSONArray("may"));
           putComputer(entry);

@@ -753,6 +753,106 @@ public final class Link {
     }
   }
 
+  public interface Progress {
+    void saved(long count, long total);
+  }
+
+  static long number(String json, String key) throws Failure {
+    Matcher match = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*(\\d+)").matcher(json);
+    if (!match.find()) throw new Failure("The computer sent an invalid transfer reply.");
+    try { return Long.parseLong(match.group(1)); }
+    catch (NumberFormatException error) { throw new Failure("The computer sent an invalid file size."); }
+  }
+
+  /** Bounded chunks, durable offsets and the same pinned certificate on every retry. */
+  public static Reply uploadResumable(String host, String fingerprint, String token, String name,
+      InputStream in, long length, String id, String checksum, Progress progress) throws Failure {
+    if (length < 0) return upload(host, fingerprint, token, name, in, length);
+    Reply boot = get(host, fingerprint, "/hub/api/bootstrap", token);
+    String csrf = field(boot.body, "csrf");
+    if (boot.status != 200 || csrf == null) throw new Failure(said(boot));
+    Reply state = request("POST", host, fingerprint, "/hub/api/transfers", COOKIE + "=" + token,
+        csrf, "{\"id\":" + quote(id) + ",\"name\":" + quote(name) + ",\"size\":" + length + "}");
+    // Installed computers on the preceding release still accept the original Send protocol.
+    if (state.status == 404) return upload(host, fingerprint, token, name, in, length);
+    if (state.status != 200) return state;
+    long offset = number(state.body, "offset");
+    if (offset > length) throw new Failure("The saved send position is invalid.");
+    try {
+      long skipped = 0;
+      byte[] buffer = new byte[1024 * 1024];
+      while (skipped < offset) {
+        int count = in.read(buffer, 0, (int) Math.min(buffer.length, offset - skipped));
+        if (count < 0) throw new Failure("The original file changed. Share it again.");
+        skipped += count;
+      }
+      progress.saved(offset, length);
+      while (offset < length) {
+        int count = 0, want = (int) Math.min(buffer.length, length - offset);
+        while (count < want) {
+          int read = in.read(buffer, count, want - count);
+          if (read < 0) throw new Failure("The original file changed. Share it again.");
+          count += read;
+        }
+        byte[] original = java.util.Arrays.copyOf(buffer, count);
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (java.util.zip.GZIPOutputStream gzip = new java.util.zip.GZIPOutputStream(compressed)) {
+          gzip.write(original);
+        }
+        boolean small = compressed.size() < count * 0.9;
+        byte[] payload = small ? compressed.toByteArray() : original;
+        Reply reply = null;
+        Failure failure = null;
+        for (int attempt = 0; attempt < 3; attempt++) {
+          try {
+            reply = sendChunk(host, fingerprint, token, csrf, id, offset, payload,
+                fingerprint(original), small ? "gzip" : "identity");
+            failure = null;
+            if (reply.status < 500) break;
+          } catch (Failure error) { failure = error; }
+        }
+        if (failure != null) throw failure;
+        if (reply == null || reply.status != 200) return reply == null ? state : reply;
+        long saved = number(reply.body, "offset");
+        if (saved != offset + count) throw new Failure("The saved send position is invalid.");
+        offset = saved;
+        progress.saved(offset, length);
+      }
+      Reply done = request("POST", host, fingerprint, "/hub/api/transfers/" + id + "/finish",
+          COOKIE + "=" + token, csrf, "{}");
+      if (done.status == 200 && !checksum.equals(field(done.body, "sha256"))) {
+        throw new Failure("The received file checksum differs. The original is still on this device.");
+      }
+      return done;
+    } catch (IOException error) {
+      throw new Failure("The file send paused. Share the same file again to resume.");
+    }
+  }
+
+  static Reply sendChunk(String host, String pin, String token, String csrf, String id,
+      long offset, byte[] payload, String digest, String compression) throws Failure {
+    HttpsURLConnection connection = null;
+    try {
+      connection = open(origin(host) + "/hub/api/transfers/" + id + "/chunk?offset=" + offset, pin);
+      connection.setRequestMethod("PUT");
+      connection.setReadTimeout(120_000);
+      connection.setRequestProperty("Cookie", COOKIE + "=" + token);
+      connection.setRequestProperty("Origin", origin(host));
+      connection.setRequestProperty("X-CSRF-Token", csrf);
+      connection.setRequestProperty("Content-Type", "application/octet-stream");
+      connection.setRequestProperty("X-Content-SHA256", digest);
+      connection.setRequestProperty("X-Forge-Compression", compression);
+      connection.setFixedLengthStreamingMode(payload.length);
+      connection.setDoOutput(true);
+      try (OutputStream out = connection.getOutputStream()) { out.write(payload); }
+      int status = connection.getResponseCode();
+      InputStream back = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+      return new Reply(status, back == null ? "" : read(back), new ArrayList<>());
+    } catch (IOException error) {
+      throw new Failure("The secure file send paused. Retry to resume from saved progress.");
+    } finally { if (connection != null) connection.disconnect(); }
+  }
+
   /**
    * Home-network addresses near own (this device's IPv4 on the Wi-Fi, its
    * /24) where something takes a connection on the phone link's port. Only
@@ -895,6 +995,8 @@ public final class Link {
    *   address TEXT   prints the accepted address or "refused"
    *   scan OWN_IPV4   prints the addresses near it that take a phone-link connection
    *   upload HOST FINGERPRINT TOKEN NAME FILE   prints the inbox's status and body
+   *   send HOST FINGERPRINT TOKEN FILE   the Send button's resumable upload (task 1817);
+   *     -Dforge.test.stopAt=BYTES quits with 3 once that much is saved (a closed app)
    */
   public static void main(String[] args) {
     try {
@@ -935,6 +1037,36 @@ public final class Link {
             System.exit(2);
           }
           break;
+        case "send": {
+          java.io.File file = new java.io.File(args[4]);
+          long stopAt = Long.getLong("forge.test.stopAt", -1L);
+          try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            try (InputStream source = new java.io.FileInputStream(file)) {
+              byte[] block = new byte[1024 * 1024];
+              for (int count; (count = source.read(block)) > 0;) digest.update(block, 0, count);
+            }
+            StringBuilder sum = new StringBuilder();
+            for (byte value : digest.digest()) sum.append(String.format("%02x", value & 255));
+            String id = fingerprint((file.getName() + "\n" + file.length() + "\n" + sum)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            try (InputStream in = new java.io.FileInputStream(file)) {
+              Reply sent = uploadResumable(args[1], args[2], args[3], file.getName(), in,
+                  file.length(), id, sum.toString(), (saved, total) -> {
+                    System.err.println("saved " + saved + " of " + total);
+                    if (stopAt >= 0 && saved >= stopAt) {
+                      System.out.println("stopped " + saved);
+                      System.exit(3);
+                    }
+                  });
+              System.out.println(sent.status + "\n" + sent.body);
+            }
+          } catch (IOException | java.security.NoSuchAlgorithmException e) {
+            System.out.println("failure: " + e.getMessage());
+            System.exit(2);
+          }
+          break;
+        }
         case "find":
           String at = findPinned(java.util.Arrays.asList(args).subList(2, args.length), args[1]);
           System.out.println(at == null ? "none" : at);

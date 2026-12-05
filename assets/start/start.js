@@ -4,6 +4,9 @@ let localApps = [];
 let homePins = null;
 try { homePins = JSON.parse(localStorage.getItem("forge.android.pins")); } catch { /* default grid */ }
 if (!Array.isArray(homePins)) homePins = null;
+let connectScanned = false;
+let automaticSearch = false;
+
 function showPage() {
   const requested = location.hash.slice(1);
   const page = pages.includes(requested) ? requested : "home";
@@ -18,6 +21,10 @@ function showPage() {
   if (window.ForgeStudio && ForgeStudio.syncHome) ForgeStudio.syncHome();
   if (typeof wallPreview !== "undefined" && wallPreview) wallPreview.sync();
   document.title = `Forge · ${page[0].toUpperCase()}${page.slice(1)}`;
+  if (page === "computers" && !automaticSearch && !params.has("pair_host")) {
+    automaticSearch = true;
+    setTimeout(() => $("scan").click(), 0);
+  }
 }
 function renderApps() {
   const query = $("app-search").value.trim().toLowerCase();
@@ -250,6 +257,14 @@ function load() {
       $("none").hidden = state.computers.length > 0;
       $("add").open = !state.computers.length || fromLink();
       $("add-title").textContent = state.computers.length ? "Add another computer" : "Add a computer";
+      if (!connectScanned && ["host", "check", "code"].every((key) => params.get(`pair_${key}`))) {
+        connectScanned = true;
+        fromLink();
+        if (!$("pair-name").value) $("pair-name").value = "My phone";
+        // one tap to confirm: a link from a message must not pair by itself
+        const go = $("pair-form").querySelector("button[type=submit], button:not([type])");
+        if (go) { go.scrollIntoView({ block: "center" }); go.focus(); }
+      }
     });
 }
 
@@ -368,7 +383,7 @@ window.forgeAnswer = (r) => {
     return;
   }
   if (r.sending) {
-    showShare(`Sending ${r.name} (${r.sending} of ${r.of})...`);
+    showShare(`Sending ${r.name} (${r.sending} of ${r.of})${r.total > 0 ? ` · ${Math.round(r.saved / r.total * 100)}%` : "…"}`);
     return;
   }
   if (r.sent !== undefined) {
