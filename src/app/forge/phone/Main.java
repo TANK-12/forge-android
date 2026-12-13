@@ -1120,6 +1120,7 @@ public class Main extends Activity {
   }
 
   void loginOwner(String address, String username, String password, String check) {
+    final boolean returnToPlay = web.getUrl() != null && web.getUrl().contains("play-login=1");
     String normalized = Link.ownerAddress(address);
     final String trustedPin = normalized == null ? "" : pinFor(normalized);
     new Thread(() -> {
@@ -1205,7 +1206,7 @@ public class Main extends Activity {
                 cm.flush();
                 JobsWidget.refreshSoon(this, true);
                 answer("{\"owner_login\":true,\"host\":" + Link.quote(ol.host) + "}");
-                web.loadUrl(Link.origin(ol.host) + "/#relay");
+                web.loadUrl(returnToPlay ? "https://" + START + "/?play-host=" + Uri.encode(ol.host) + "#play" : Link.origin(ol.host) + "/#relay");
               }
             });
           }
@@ -1244,6 +1245,7 @@ public class Main extends Activity {
           dropToken(h);
           JobsWidget.forget(this, h);
         }
+        GameStream.forget(this, allHosts, pin);
         dropComputer(allHosts.get(0));
         if (existing != null && !existing.optString("host").isEmpty()) {
           dropComputer(existing.optString("host"));
@@ -1686,6 +1688,11 @@ public class Main extends Activity {
         }
         return true;
       }
+      if (START.equals(uri.getHost()) && (path.equals("/stream-pair") || path.equals("/stream-open"))) {
+        if (onStart(view) && request.isForMainFrame())
+          new GameStream(Main.this).open(uri.getQueryParameter("host"), uri.getQueryParameter("app"), path.equals("/stream-pair"));
+        return true;
+      }
       if (START.equals(uri.getHost())
           && (path.equals("/pair") || path.equals("/open") || path.equals("/forget") || path.equals("/send"))) {
         // Only the start page itself may pair, open, forget or send to a computer.
@@ -1788,6 +1795,11 @@ public class Main extends Activity {
       String app = host.substring(0, host.length() - LOCAL.length());
       String path = uri.getPath() == null ? "/" : uri.getPath();
       if (!app.matches("[a-z0-9-]+") || path.contains("..")) return reply(404, "text/plain", "Nothing here");
+      if (app.equals("start") && path.equals("/stream.json")) {
+        if (!sameOriginFetch(request, "x-forge-stream"))
+          return reply(403, "text/plain", "Open Play from Forge Home.");
+        return new GameStream(Main.this).state(uri.getQueryParameter("host"));
+      }
       if (app.equals("start") && path.equals("/computers.json")) return computersJson();
       if (app.equals("start") && path.equals("/hub.json")) return hubJson(uri.getQueryParameter("host"));
       if (app.equals("start") && path.equals("/scan.json")) return scanJson();

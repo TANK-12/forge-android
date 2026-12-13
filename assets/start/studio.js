@@ -188,8 +188,9 @@
     const enabled = new Set(studioData.app_custom.home_sections || HOME_SECTION_LABELS.map((x) => x[0]));
     const order = studioData.app_custom.home_sections || [];
     const req = location.hash.slice(1);
-    const knownPages = ["home", "apps", "studio", "wallpaper", "computers", "settings"];
-    const onHome = !knownPages.includes(req) || req === "home";
+    const knownPage = Array.from(document.querySelectorAll("[data-pane]"))
+      .some((pane) => pane.dataset.pane === req);
+    const onHome = !knownPage || req === "home";
     bento.hidden = !onHome;
     for (const [key] of HOME_SECTION_LABELS) {
       const sec = document.querySelector(`[data-home-sec="${key}"]`);

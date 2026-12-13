@@ -2,6 +2,23 @@
 
 A small Android app for Forge, the desktop tool hub. One WebView.
 
+**0.25 — Play on Halo:** Home now has a private PC game library. Sign in with
+ your Forge account, install Tailscale and Artemis, then Connect Artemis once.
+ Tap OK on Artemis’s prefilled PC screen, then return to Forge and tap Refresh
+ to finish granting play/controller access;
+ later a game opens with one tap. To reconnect, remove Halo’s PC entry in
+ Artemis first (your games stay on Halo). No repeated PIN and no public Apollo ports.
+ Choose **Native** in Artemis Video resolution once so Apollo's virtual
+ display fits your screen. Pair a controller to your Android device before
+ playing. Halo needs an active signed-in Windows desktop; a signed-out PC
+ cannot stream. Physical tablet/controller and cellular use are unverified.
+
+Artemis is installed separately from its official releases; no client code is
+embedded in Forge. This keeps its decoder/controller support and licence
+separate. The computer adapter and Apollo password stay on your computer,
+under Relay secrets, and never ship in this APK. Setup and verification:
+`../WIP.md`.
+
 **0.23 — Forge for Android 2:** redesigned for
 both tablets (multi-pane bento Home, side-by-side Studio, split Settings and
 left rail) and phones (one-hand bottom dock, category filters and compact

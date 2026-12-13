@@ -6,6 +6,7 @@
 <title>Forge</title>
 <link rel="stylesheet" href="/start.css">
 <link rel="stylesheet" href="/studio.css">
+<link rel="stylesheet" href="/stream.css">
 </head>
 <body>
 <div class="wallpaper-backdrop" aria-hidden="true"></div>
@@ -32,6 +33,11 @@
       </div>
       <a class="offer" id="offer" href="#settings" hidden><span id="offer-line"></span><b>Update</b></a>
     </header>
+
+    <a class="stream-home span-all" href="#play" aria-label="Play on Halo">
+      <span class="stream-mark" aria-hidden="true">✦</span>
+      <span><strong>Play on Halo</strong><small>Your PC games. Wherever you are.</small></span><b aria-hidden="true">Play ↗</b>
+    </a>
 
     <section class="card media-home-card" id="home-media-card" data-home-sec="media">
       <div class="media-home-top">
@@ -118,6 +124,36 @@
   <section class="banner" id="share" hidden role="status">
     <strong id="share-line"></strong>
     <span class="muted" id="share-how"></span>
+  </section>
+
+  <section id="play" data-pane="play" hidden>
+    <div class="stream-top"><a href="#home">← Home</a><span class="stream-private">Private connection</span></div>
+    <header class="stream-hero">
+      <p class="eyebrow">Forge · Remote play</p><h1>Big games.<br><em>Your space.</em></h1>
+      <p>Halo does the heavy lifting.<br>Your screen goes wherever you do.</p>
+      <div class="stream-orbit" aria-hidden="true"><div class="stream-ring"></div><span>H</span><i></i></div>
+    </header>
+    <div class="stream-layout">
+      <div class="stream-library">
+        <div class="section-head"><div><p class="eyebrow">Your library</p><h2>Play on <span id="stream-pc-name">Halo</span></h2></div><button class="quiet" id="stream-refresh" type="button">Refresh</button></div>
+        <label id="stream-computer-label" hidden>Gaming computer<select id="stream-computer"></select></label>
+        <p id="stream-status" class="note" role="status">Checking your connection…</p>
+        <div class="stream-games" id="stream-games"></div>
+        <div class="stream-empty" id="stream-empty"><span aria-hidden="true">◇</span><h3>Your games belong here.</h3><p>Connect once. Then pick a game and go.</p></div>
+      </div>
+      <aside class="stream-setup card">
+        <details id="stream-setup-details" open><summary>Connection &amp; setup</summary>
+        <p class="eyebrow">Ready when you are</p><h2>A little setup.<br>A lot of play.</h2>
+        <ol>
+          <li><b>Your private connection</b><p>Open Tailscale and sign in with the same Google account as Halo. Keep it connected at home and away.</p><a href="https://play.google.com/store/apps/details?id=com.tailscale.ipn">Get Tailscale ↗</a></li>
+          <li><b>Your Forge sign-in</b><p>Use your Forge username and password. You can change them in the computer’s Account settings.</p><button type="button" class="quiet" id="stream-signin">Sign in to Halo</button></li>
+          <li><b>Your streaming app</b><p>Artemis is Apollo’s Moonlight client. Tap Connect, then OK on the prefilled PC screen. Return here to finish. No PIN needed.</p><a id="stream-install" href="https://github.com/ClassicOldSong/moonlight-android/releases/latest">Get Artemis ↗</a><a class="button" id="stream-pair" hidden>Connect Artemis</a></li>
+        </ol>
+        <details><summary>Screen &amp; controller</summary><p>To reconnect an existing Artemis setup, delete Halo’s PC entry in Artemis first, then Connect here again. Your games stay on Halo.</p><p id="stream-resolution">In Artemis Settings → Video resolution, choose Native once so Halo’s virtual display fits your screen. Connect your controller to this device before you play.</p><p>Apollo must be running in a signed-in Windows desktop. Wi-Fi quality and upload speed affect streaming away from home.</p></details>
+        </details>
+        <p id="stream-error" class="err" role="alert" hidden></p>
+      </aside>
+    </div>
   </section>
 
   <section id="studio" data-pane="studio" hidden>
@@ -488,5 +524,6 @@
 <script src="/forge_particles.js"></script>
 <script src="/start.js"></script>
 <script src="/studio.js"></script>
+<script src="/stream.js"></script>
 </body>
 </html>

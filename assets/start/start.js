@@ -1,5 +1,5 @@
 // Workspaces share the same local origins and saved app data as earlier builds.
-const pages = ["home", "apps", "studio", "wallpaper", "computers", "settings"];
+const pages = ["home", "apps", "studio", "wallpaper", "computers", "settings", "play"];
 let localApps = [];
 let homePins = null;
 try { homePins = JSON.parse(localStorage.getItem("forge.android.pins")); } catch { /* default grid */ }
@@ -15,7 +15,7 @@ function showPage() {
     pane.hidden = pane.dataset.pane !== page || !available;
   });
   document.querySelectorAll("[data-page]").forEach((link) => {
-    if (link.dataset.page === page) link.setAttribute("aria-current", "page");
+    if (link.dataset.page === page || (page === "play" && link.dataset.page === "home")) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
   if (window.ForgeStudio && ForgeStudio.syncHome) ForgeStudio.syncHome();
@@ -244,8 +244,11 @@ function load() {
         const ownerPcs = state.computers.filter((c) => c.owner);
         qpcs.hidden = !ownerPcs.length;
         if (ownerPcs.length) {
-          $("quick-login-form").hidden = true;
-          $("quick-home-note").textContent = "Pick Halo or Laptop to see Relay, chat, or use Forge:";
+          const playLogin = new URLSearchParams(location.search).has("play-login");
+          $("quick-login-form").hidden = !playLogin;
+          $("quick-home-note").textContent = playLogin
+            ? "Sign in to the computer you want to play on."
+            : "Pick Halo or Laptop to see Relay, chat, or use Forge:";
           qpcs.replaceChildren(
             ...ownerPcs.map((c) => action(`${c.name || c.host} · Relay`, where(c.host, "relay"), false)),
             ...ownerPcs.map((c) => action(`${c.name || c.host} · Apps`, where(c.host, "apps"), true)),
