@@ -526,8 +526,8 @@ public abstract class CustomWidget extends AppWidgetProvider {
     Bitmap bmp = WidgetStudio.makePanelBitmap(c, m, id, bg, accent, opacity, radiusDp);
     v.setImageViewBitmap(R.id.cw_bg, bmp);
 
-    // Edit button -> opens Forge Studio focused on this exact widget & design
-    Intent editIntent = new Intent(c, Main.class)
+    // Edit button -> opens Forge Studio (or standalone Wallpapers #widgets) focused on this widget
+    Intent editIntent = new Intent(c, WidgetKit.hostActivity(c))
         .setAction(ACTION_EDIT)
         .putExtra("design_id", designId)
         .putExtra("widget_id", id)

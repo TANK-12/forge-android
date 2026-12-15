@@ -17,6 +17,8 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.net.Uri;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 
@@ -54,6 +56,7 @@ public final class Background {
     }
     if (w <= 0 || h <= 0) return;
     if (source.startsWith("content:")) picture = decodeUri(Uri.parse(source), w, h);
+    else if (source.startsWith("local:")) picture = decodeLocal(source.substring(6), w, h);
     else if ("theme".equals(source) && !theme.wall.isEmpty()) picture = decodeAsset(theme.wall, w, h);
     brightness = picture != null ? meanLuminance(picture) : Themes.luminance(bg);
     shade.setColor(Color.argb(Math.round(255 * Math.max(0f, Math.min(0.85f, dim))), 0, 0, 0));
@@ -90,6 +93,21 @@ public final class Background {
   public void release() {
     if (picture != null) picture.recycle();
     picture = null;
+  }
+
+  private Bitmap decodeLocal(String name, int w, int h) {
+    if (name == null || name.isEmpty() || name.contains("/") || name.contains("\\")
+        || name.contains("..")) {
+      return null;
+    }
+    File f = new File(new File(app.getFilesDir(), "wallpapers"), name);
+    if (!f.isFile()) return null;
+    try (InputStream probe = new FileInputStream(f);
+         InputStream in = new FileInputStream(f)) {
+      return decode(probe, in, w, h);
+    } catch (IOException e) {
+      return null;
+    }
   }
 
   private Bitmap decodeAsset(String path, int w, int h) {

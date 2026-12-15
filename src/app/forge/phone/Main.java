@@ -298,6 +298,10 @@ public class Main extends Activity {
     startActivity(new Intent(this, app.forge.theme.ThemeActivity.class));
   }
 
+  void openWallpapersStudio() {
+    startActivity(new Intent(this, WallpapersActivity.class));
+  }
+
   /** The Forge theme picked in Wallpaper and widgets (its colours and picture), for the home page. */
   WebResourceResponse lookJson() {
     String id = getSharedPreferences("look", MODE_PRIVATE).getString("theme", "midnight");
@@ -1673,11 +1677,12 @@ public class Main extends Activity {
         return true;
       }
       if (START.equals(uri.getHost())
-          && path.matches("/(visualiser|theme|update-check|update-install|wall-live|wall-still|widget-add|media-access|studio-pin)")) {
+          && path.matches("/(visualiser|theme|wallpapers-studio|update-check|update-install|wall-live|wall-still|widget-add|media-access|studio-pin)")) {
         // the visualiser, wallpapers and widgets, studio pin, and updates: from the start page only
         if (onStart(view) && request.isForMainFrame()) {
           if (path.equals("/visualiser")) openVisualiser();
           else if (path.equals("/theme")) openTheme();
+          else if (path.equals("/wallpapers-studio")) openWallpapersStudio();
           else if (path.equals("/update-check")) checkUpdates();
           else if (path.equals("/wall-live")) wallLive(uri.getQueryParameter("kind"), uri.getQueryParameter("id"), "true".equals(uri.getQueryParameter("next")));
           else if (path.equals("/wall-still")) wallStill(uri.getQueryParameter("id"), uri.getQueryParameter("where"));
@@ -1750,11 +1755,13 @@ public class Main extends Activity {
 
     @Override
     public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+      activeUrl = url == null ? "" : url;
       startShown = url != null && START.equals(Uri.parse(url).getHost());
     }
 
     @Override
     public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
+      activeUrl = url == null ? "" : url;
       startShown = url != null && START.equals(Uri.parse(url).getHost());
       showBar(url);
     }
@@ -2030,6 +2037,392 @@ public class Main extends Activity {
         loginOwner(host, username, password, check);
       });
     }
+
+    @JavascriptInterface
+    public boolean canSetWallpaper() {
+      try {
+        android.app.WallpaperManager wm = android.app.WallpaperManager.getInstance(Main.this);
+        return wm != null && wm.isWallpaperSupported() && wm.isSetWallpaperAllowed();
+      } catch (RuntimeException e) {
+        return false;
+      }
+    }
+
+    @JavascriptInterface
+    public void setWallpaper(final String url, final String where) {
+      runOnUiThread(() -> setRemoteWallpaper(url, where));
+    }
+
+    @JavascriptInterface
+    public void setLiveWallpaper(final String url, final String kind) {
+      runOnUiThread(() -> setRemoteLiveWallpaper(url, kind));
+    }
+
+    @JavascriptInterface
+    public String getParticles() {
+      if (!isTrustedOrigin()) return "{}";
+      return app.forge.theme.Walls.readLookJson(Main.this).toString();
+    }
+
+    @JavascriptInterface
+    public String saveParticles(final String json) {
+      if (!isTrustedOrigin()) return "{}";
+      try {
+        JSONObject patch = new JSONObject(json);
+        String snd = patch.optString("sound", "");
+        if (("phone".equals(snd) || "mic".equals(snd))
+            && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+          runOnUiThread(() -> {
+            if (!isDestroyed() && !isFinishing()) {
+              requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, 92);
+            }
+          });
+        }
+        return app.forge.theme.Walls.saveLookJson(Main.this, patch).toString();
+      } catch (JSONException e) {
+        return app.forge.theme.Walls.readLookJson(Main.this).toString();
+      }
+    }
+
+    @JavascriptInterface
+    public String getWidgets() {
+      if (!isTrustedOrigin()) return "[]";
+      return WidgetKit.presetsJson(Main.this).toString();
+    }
+
+    @JavascriptInterface
+    public String addWidget(final String kind) {
+      if (!isTrustedOrigin()) return "{\"ok\":false,\"message\":\"Untrusted origin\"}";
+      String cls = kind == null ? null : WIDGETS.get(kind);
+      if (cls == null) return "{\"ok\":false,\"message\":\"Unknown widget\"}";
+      android.appwidget.AppWidgetManager m = getSystemService(android.appwidget.AppWidgetManager.class);
+      boolean asked = false;
+      try {
+        asked = m != null && m.isRequestPinAppWidgetSupported()
+            && m.requestPinAppWidget(new ComponentName(Main.this, cls), null, null);
+      } catch (RuntimeException e) {
+        asked = false;
+      }
+      String msg = asked
+          ? "Android opened its widget placement prompt."
+          : "Long-press an empty spot on your home screen, tap Widgets, then Forge.";
+      return "{\"ok\":" + asked + ",\"message\":" + Link.quote(msg) + "}";
+    }
+
+    @JavascriptInterface
+    public String studioState() {
+      if (!isTrustedOrigin()) return "{}";
+      return WidgetStudio.studioJson(Main.this).toString();
+    }
+
+    @JavascriptInterface
+    public String studioSave(final String json) {
+      if (!isTrustedOrigin()) return "{\"ok\":false,\"error\":\"Untrusted origin\"}";
+      try {
+        JSONObject clean = WidgetStudio.saveDesign(Main.this, new JSONObject(json), -1);
+        JobsWidget.plan(Main.this);
+        MediaBridge.syncActive(Main.this);
+        return new JSONObject().put("ok", true).put("design", clean).toString();
+      } catch (JSONException e) {
+        return "{\"ok\":false,\"error\":\"Invalid widget design\"}";
+      }
+    }
+
+    @JavascriptInterface
+    public String studioDelete(final String id) {
+      if (!isTrustedOrigin()) return "{\"ok\":false}";
+      WidgetStudio.deleteDesign(Main.this, id);
+      return "{\"ok\":true}";
+    }
+
+    @JavascriptInterface
+    public String studioPin(final String designId, final String size) {
+      if (!isTrustedOrigin()) return "{\"ok\":false,\"message\":\"Untrusted origin\"}";
+      WidgetStudio.setPendingPinDesign(Main.this, designId);
+      Class<?> cls = CustomWidget.providerForSize(size);
+      android.appwidget.AppWidgetManager m = getSystemService(android.appwidget.AppWidgetManager.class);
+      boolean asked = false;
+      try {
+        asked = m != null && m.isRequestPinAppWidgetSupported()
+            && m.requestPinAppWidget(new ComponentName(Main.this, cls), null, null);
+      } catch (RuntimeException e) {
+        asked = false;
+      }
+      String msg = asked
+          ? "Android opened its widget placement prompt."
+          : "Long-press your home screen, tap Widgets, then Forge, and pick Forge custom (" + (size == null ? "card" : size) + ").";
+      return "{\"ok\":" + asked + ",\"message\":" + Link.quote(msg) + "}";
+    }
+
+    @JavascriptInterface
+    public void openTheme() {
+      runOnUiThread(() -> { if (isTrustedOrigin()) Main.this.openTheme(); });
+    }
+
+    @JavascriptInterface
+    public void openVisualiser() {
+      runOnUiThread(() -> { if (isTrustedOrigin()) Main.this.openVisualiser(); });
+    }
+
+    @JavascriptInterface
+    public void setVisualiserLive(final String lookId) {
+      runOnUiThread(() -> {
+        if (!isTrustedOrigin()) return;
+        if (lookId != null && !lookId.isEmpty()) app.forge.visualiser.WallPick.use(Main.this, lookId);
+        if (app.forge.visualiser.WallPick.active(Main.this)) {
+          Toast.makeText(Main.this, "Visualiser live wallpaper updated.", Toast.LENGTH_SHORT).show();
+        } else {
+          app.forge.look.LiveWall.open(Main.this, new ComponentName(Main.this, VIZ_WALL));
+        }
+      });
+    }
+  }
+
+  volatile String activeUrl = "";
+
+  boolean isTrustedOrigin() {
+    if (activeUrl == null || activeUrl.isEmpty()) return false;
+    Uri u = Uri.parse(activeUrl);
+    return ours(u);
+  }
+
+  /** Download a wallpaper from the connected Forge computer and activate Forge Particles live wallpaper over it. */
+  void setRemoteLiveWallpaper(final String rawUrl, final String rawKind) {
+    String currentStr = web == null ? null : web.getUrl();
+    if (currentStr == null) return;
+    Uri current = Uri.parse(currentStr);
+    if (!ours(current)) return;
+    if (rawUrl == null || rawUrl.isEmpty()) {
+      if (rawKind != null && !rawKind.isEmpty()) {
+        try {
+          app.forge.theme.Walls.saveLookJson(this, new JSONObject().put("kind", rawKind));
+        } catch (JSONException ignored) {}
+      }
+      if (app.forge.theme.Walls.active(this)) {
+        Toast.makeText(this, "Live particles wallpaper updated.", Toast.LENGTH_SHORT).show();
+        emitWallpaperResult(true, "live", "Live particles wallpaper updated.");
+      } else {
+        int opened = app.forge.look.LiveWall.open(this, new ComponentName(this, THEME_WALL)).kind;
+        emitWallpaperResult(opened != app.forge.look.LiveWall.NONE, "live",
+            opened != app.forge.look.LiveWall.NONE
+                ? "Confirm Forge Particles in Android's wallpaper picker."
+                : "This device has no live wallpaper picker Forge can open.");
+      }
+      return;
+    }
+    String curHost = current.getHost();
+    if (curHost == null || curHost.endsWith(LOCAL)) {
+      emitWallpaperResult(false, "live", "Wallpapers can only be set from a connected Forge computer.");
+      return;
+    }
+    String resolved;
+    try {
+      resolved = new java.net.URI(currentStr).resolve(rawUrl).toString();
+    } catch (IllegalArgumentException | java.net.URISyntaxException e) {
+      emitWallpaperResult(false, "live", "Invalid wallpaper address.");
+      return;
+    }
+    final Uri target = Uri.parse(resolved);
+    String targetHost = target.getHost();
+    if (!ours(target) || targetHost == null || targetHost.endsWith(LOCAL)
+        || !targetHost.equalsIgnoreCase(curHost)) {
+      emitWallpaperResult(false, "live", "Refused: picture must come from this Forge computer.");
+      return;
+    }
+    if (!settingWallpaper.compareAndSet(false, true)) {
+      emitWallpaperResult(false, "live", "Already setting a wallpaper — wait a moment.");
+      return;
+    }
+    final String pin = computerAt(target) != null ? pinFor(bare(target.getHost())) : "";
+    final String cookie = CookieManager.getInstance().getCookie(resolved);
+    Toast.makeText(this, "Preparing live particles wallpaper…", Toast.LENGTH_SHORT).show();
+    new Thread(() -> {
+      try {
+        HttpsURLConnection c = pin.isEmpty()
+            ? (HttpsURLConnection) new java.net.URL(resolved).openConnection()
+            : Link.open(resolved, pin);
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(30000);
+        byte[] bytes;
+        try {
+          if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+          if (c.getResponseCode() != 200) throw new IOException("server answered " + c.getResponseCode());
+          ByteArrayOutputStream buf = new ByteArrayOutputStream();
+          byte[] chunk = new byte[32768];
+          int total = 0;
+          try (InputStream in = c.getInputStream()) {
+            for (int n; (n = in.read(chunk)) > 0; ) {
+              total += n;
+              if (total > 24 * 1024 * 1024) throw new IOException("picture is over 24 MB");
+              buf.write(chunk, 0, n);
+            }
+          }
+          bytes = buf.toByteArray();
+        } finally {
+          c.disconnect();
+        }
+        android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+          throw new IOException("could not decode picture");
+        }
+        java.io.File dir = new java.io.File(getFilesDir(), "wallpapers");
+        dir.mkdirs();
+        String fresh = "_live_wall_" + System.currentTimeMillis() + ".jpg";
+        java.io.File dst = new java.io.File(dir, fresh);
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dst)) {
+          fos.write(bytes);
+        }
+        java.io.File[] oldFiles = dir.listFiles();
+        if (oldFiles != null) {
+          for (java.io.File f : oldFiles) {
+            String fn = f.getName();
+            if (fn.startsWith("_live_wall") && fn.endsWith(".jpg") && !fn.equals(fresh)) f.delete();
+          }
+        }
+        app.forge.theme.Walls.setLocalPicture(Main.this, fresh, rawKind);
+        runOnUiThread(() -> {
+          if (app.forge.theme.Walls.active(Main.this)) {
+            Toast.makeText(Main.this, "Live particles wallpaper updated.", Toast.LENGTH_LONG).show();
+            emitWallpaperResult(true, "live", "Live particles wallpaper updated.");
+          } else {
+            int opened = app.forge.look.LiveWall.open(Main.this, new ComponentName(Main.this, THEME_WALL)).kind;
+            emitWallpaperResult(opened != app.forge.look.LiveWall.NONE, "live",
+                opened != app.forge.look.LiveWall.NONE
+                    ? "Confirm Forge Particles in Android's wallpaper picker."
+                    : "This device has no live wallpaper picker Forge can open.");
+          }
+        });
+      } catch (IOException | RuntimeException e) {
+        final String err = "Could not set live wallpaper: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        runOnUiThread(() -> emitWallpaperResult(false, "live", err));
+      } finally {
+        settingWallpaper.set(false);
+      }
+    }, "forge-remote-live-wallpaper").start();
+  }
+
+  final java.util.concurrent.atomic.AtomicBoolean settingWallpaper =
+      new java.util.concurrent.atomic.AtomicBoolean(false);
+
+  /** Fetch an image from the current Forge computer origin and set it as Android Home/Lock wallpaper. */
+  void setRemoteWallpaper(final String rawUrl, final String rawWhere) {
+    final String where = "home".equals(rawWhere) ? "home" : "lock".equals(rawWhere) ? "lock" : "both";
+    String currentStr = web == null ? null : web.getUrl();
+    if (currentStr == null || rawUrl == null || rawUrl.isEmpty()) return;
+    Uri current = Uri.parse(currentStr);
+    String curHost = current.getHost();
+    if (!ours(current) || curHost == null || curHost.endsWith(LOCAL)) {
+      emitWallpaperResult(false, where, "Wallpapers can only be set from a connected Forge computer.");
+      return;
+    }
+    String resolved;
+    try {
+      resolved = new java.net.URI(currentStr).resolve(rawUrl).toString();
+    } catch (IllegalArgumentException | java.net.URISyntaxException e) {
+      emitWallpaperResult(false, where, "Invalid wallpaper address.");
+      return;
+    }
+    final Uri target = Uri.parse(resolved);
+    String targetHost = target.getHost();
+    if (!ours(target) || targetHost == null || targetHost.endsWith(LOCAL)
+        || !targetHost.equalsIgnoreCase(curHost)) {
+      emitWallpaperResult(false, where, "Refused: picture must come from this Forge computer.");
+      return;
+    }
+    final android.app.WallpaperManager wm = android.app.WallpaperManager.getInstance(this);
+    if (wm == null || !wm.isWallpaperSupported() || !wm.isSetWallpaperAllowed()) {
+      emitWallpaperResult(false, where, "This device does not allow apps to change the wallpaper.");
+      return;
+    }
+    if (!settingWallpaper.compareAndSet(false, true)) {
+      emitWallpaperResult(false, where, "Already setting a wallpaper — wait a moment.");
+      return;
+    }
+    final int which = "lock".equals(where) ? android.app.WallpaperManager.FLAG_LOCK
+        : "home".equals(where) ? android.app.WallpaperManager.FLAG_SYSTEM
+        : android.app.WallpaperManager.FLAG_SYSTEM | android.app.WallpaperManager.FLAG_LOCK;
+    final String doneMsg = "lock".equals(where) ? "Set on the lock screen."
+        : "home".equals(where) ? "Set on the home screen."
+        : "Set on the home and lock screens.";
+    final String pin = computerAt(target) != null ? pinFor(bare(target.getHost())) : "";
+    final String cookie = CookieManager.getInstance().getCookie(resolved);
+    Toast.makeText(this, "Setting phone wallpaper…", Toast.LENGTH_SHORT).show();
+    new Thread(() -> {
+      android.graphics.Bitmap bmp = null;
+      try {
+        HttpsURLConnection c = pin.isEmpty()
+            ? (HttpsURLConnection) new java.net.URL(resolved).openConnection()
+            : Link.open(resolved, pin);
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(30000);
+        byte[] bytes;
+        try {
+          if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+          if (c.getResponseCode() != 200) throw new IOException("server answered " + c.getResponseCode());
+          ByteArrayOutputStream buf = new ByteArrayOutputStream();
+          byte[] chunk = new byte[32768];
+          int total = 0;
+          try (InputStream in = c.getInputStream()) {
+            for (int n; (n = in.read(chunk)) > 0; ) {
+              total += n;
+              if (total > 24 * 1024 * 1024) throw new IOException("picture is over 24 MB");
+              buf.write(chunk, 0, n);
+            }
+          }
+          bytes = buf.toByteArray();
+        } finally {
+          c.disconnect();
+        }
+        android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+        opts.inJustDecodeBounds = true;
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+          throw new IOException("could not decode picture");
+        }
+        int sample = 1;
+        int maxSide = Math.max(opts.outWidth, opts.outHeight);
+        while (maxSide / sample > 3200) sample *= 2;
+        opts.inJustDecodeBounds = false;
+        opts.inSampleSize = sample;
+        bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        if (bmp == null) throw new IOException("could not decode picture");
+        wm.setBitmap(bmp, null, true, which);
+        runOnUiThread(() -> {
+          Toast.makeText(Main.this, doneMsg, Toast.LENGTH_LONG).show();
+          emitWallpaperResult(true, where, doneMsg);
+        });
+      } catch (IOException | RuntimeException | OutOfMemoryError e) {
+        final String err = "Could not set wallpaper: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+        runOnUiThread(() -> {
+          Toast.makeText(Main.this, err, Toast.LENGTH_LONG).show();
+          emitWallpaperResult(false, where, err);
+        });
+      } finally {
+        if (bmp != null) bmp.recycle();
+        settingWallpaper.set(false);
+      }
+    }, "forge-remote-wallpaper").start();
+  }
+
+  void emitWallpaperResult(boolean ok, String where, String message) {
+    if (web == null) return;
+    Uri cur = Uri.parse(web.getUrl() == null ? "" : web.getUrl());
+    if (!ours(cur)) return;
+    try {
+      String detail = new JSONObject()
+          .put("ok", ok)
+          .put("where", where)
+          .put("message", message)
+          .toString();
+      web.evaluateJavascript(
+          "window.dispatchEvent(new CustomEvent('forge-android-wallpaper',{detail:" + detail + "}))",
+          null);
+    } catch (JSONException ignored) {}
   }
 
   class Chrome extends WebChromeClient {

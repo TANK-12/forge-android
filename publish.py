@@ -123,6 +123,10 @@ def main() -> int:
             run("git", "commit", "-q", "-m", message, cwd=clone)
             run("git", "branch", "-M", "main", cwd=clone)
             run("git", "push", "-q", "-u", "origin", "main", cwd=clone)
+        release_assets = [str(apk), str(about)]
+        standalone_apk = HERE / "build" / "forge-wallpapers.apk"
+        if standalone_apk.is_file():
+            release_assets.append(str(standalone_apk))
         if subprocess.run(
             ["gh", "release", "view", a.tag, "-R", REPO], capture_output=True
         ).returncode:
@@ -131,8 +135,7 @@ def main() -> int:
                 "release",
                 "create",
                 a.tag,
-                str(apk),
-                str(about),
+                *release_assets,
                 "-R",
                 REPO,
                 "--title",
@@ -146,8 +149,7 @@ def main() -> int:
                 "release",
                 "upload",
                 a.tag,
-                str(apk),
-                str(about),
+                *release_assets,
                 "-R",
                 REPO,
                 "--clobber",

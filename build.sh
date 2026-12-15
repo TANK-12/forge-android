@@ -3,8 +3,10 @@
 # apksigner from ~/.local/share/forge/android (fetch.sh puts them there).
 # The release key lives in ~/.config/forge/android (0600, never in a repo).
 #   phone/android/build.sh                  -> phone/android/build/forge.apk
-#   phone/android/build.sh --publish NOTES  -> the same, then put where Forge for
-#       Android looks for updates (phone/phone_updates.py publish; task 1316)
+#   phone/android/build.sh --wallpapers     -> phone/android/build/forge-wallpapers.apk
+#       (lean standalone Wallpapers + Widgets + Particles APK from the exact same codebase)
+#   phone/android/build.sh --publish NOTES  -> build forge.apk, then publish locally
+#       where Forge for Android looks for updates (phone/phone_updates.py; task 1316)
 # Forge Theme and Forge Visualiser are folded in (task 1316): their Java,
 # resources and assets come from phone/theme (common, theme, visualiser), the
 # same files phone/theme/build.sh builds the standalone apps from.
@@ -18,27 +20,40 @@ JAR="$TOOLS/sdk/platforms/android-34/android.jar"
 OUT="$HERE/build"
 THEME="$HERE/../theme"
 PUBLISH=""
-if [ "${1:-}" = --publish ]; then PUBLISH="${2:?--publish needs the notes: what changed, in plain words}"; fi
+STANDALONE_WALLPAPERS=0
+if [ "${1:-}" = --wallpapers ]; then
+  STANDALONE_WALLPAPERS=1
+elif [ "${1:-}" = --publish ]; then
+  PUBLISH="${2:?--publish needs the notes: what changed, in plain words}"
+fi
 mkdir -p "$OUT"
 STAGE="$(mktemp -d "$OUT/stage.XXXX")"
 trap 'rm -rf "${STAGE:?}"' EXIT
 
-# The phone-only apps, fresh from the registry, plus the start page's list.
-"$HERE/../.venv/bin/python" "$HERE/../build_offline.py"
-mkdir -p "$STAGE/assets"
-cp -r "$HERE/assets/start" "$STAGE/assets/start"
-# The home uses Forge's own particles, sharing its registry and lifecycle.
-cp "$HERE/../../shared/forge_particles.js" "$STAGE/assets/start/forge_particles.js"
+mkdir -p "$STAGE/assets" "$STAGE/assets/wallpapers" "$STAGE/assets/shared"
+# Unified Wallpapers + Widgets + Particles frontend (single source of truth: apps/wallpapers/static + shared)
+cp -r "$HERE/../../apps/wallpapers/static/." "$STAGE/assets/wallpapers/"
+for sf in forge.css forge_chrome.js forge_idle.js forge_lightbox.js forge_particles.js forge_fx_preview.js; do
+  cp "$HERE/../../shared/$sf" "$STAGE/assets/shared/$sf"
+done
+
 # the visualiser's looks, the theme pictures and particle kinds (from Forge's
 # registries), and the visualiser's own page (host/)
 "$HERE/../.venv/bin/python" "$THEME/make_assets.py" "$STAGE/assets"
 # the particles widget's moving pictures, one per particle kind (task 1322)
 "$HERE/../.venv/bin/python" "$THEME/make_widget_res.py" "$STAGE/assets/particles.json" "$STAGE/wres"
 cp -r "$THEME/visualiser/assets/." "$STAGE/assets/"
-# device strength rules and code (shared/perf/device.json, Relay task 596)
-cp "$HERE/../../shared/forge_device.js" "$STAGE/assets/start/device.js"
-cp "$HERE/../../shared/perf/device.json" "$STAGE/assets/start/device.json"
-"$HERE/../.venv/bin/python" - "$HERE/../offline" "$STAGE/assets" <<'PY'
+
+if [ "$STANDALONE_WALLPAPERS" -eq 0 ]; then
+  # The phone-only apps, fresh from the registry, plus the start page's list.
+  "$HERE/../.venv/bin/python" "$HERE/../build_offline.py"
+  cp -r "$HERE/assets/start" "$STAGE/assets/start"
+  # The home uses Forge's own particles, sharing its registry and lifecycle.
+  cp "$HERE/../../shared/forge_particles.js" "$STAGE/assets/start/forge_particles.js"
+  # device strength rules and code (shared/perf/device.json, Relay task 596)
+  cp "$HERE/../../shared/forge_device.js" "$STAGE/assets/start/device.js"
+  cp "$HERE/../../shared/perf/device.json" "$STAGE/assets/start/device.json"
+  "$HERE/../.venv/bin/python" - "$HERE/../offline" "$STAGE/assets" <<'PY'
 import json, shutil, sys
 from pathlib import Path
 offline, assets = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
@@ -80,6 +95,7 @@ for meta in sorted(offline.glob("*/forge_phone.json")):
 (assets / "start" / "apps.json").write_text(json.dumps(apps))
 print("bundled:", ", ".join(a["name"] for a in apps))
 PY
+fi
 
 # shared drawables (the dark panel, music keys), Forge Theme's and the
 # visualiser's own resources, then this app's; each name is used once
@@ -88,9 +104,17 @@ for part in common/res theme/res visualiser/res; do
 done
 "$BT/aapt2" compile --dir "$HERE/res" -o "$STAGE/res.zip"
 "$BT/aapt2" compile --dir "$STAGE/wres" -o "$STAGE/wres.zip"
-"$BT/aapt2" link -o "$STAGE/base.apk" -I "$JAR" --manifest "$HERE/AndroidManifest.xml" \
+MANIFEST="$HERE/AndroidManifest.xml"
+EXTRA_PKGS="app.forge.theme:app.forge.visualiser"
+OUT_APK="$OUT/forge.apk"
+if [ "$STANDALONE_WALLPAPERS" -eq 1 ]; then
+  MANIFEST="$HERE/AndroidManifest-wallpapers.xml"
+  EXTRA_PKGS="app.forge.phone:app.forge.theme:app.forge.visualiser"
+  OUT_APK="$OUT/forge-wallpapers.apk"
+fi
+"$BT/aapt2" link -o "$STAGE/base.apk" -I "$JAR" --manifest "$MANIFEST" \
   -A "$STAGE/assets" "$STAGE/common.zip" "$STAGE/theme.zip" "$STAGE/visualiser.zip" "$STAGE/wres.zip" "$STAGE/res.zip" \
-  --java "$STAGE/gen" --extra-packages app.forge.theme:app.forge.visualiser \
+  --java "$STAGE/gen" --extra-packages "$EXTRA_PKGS" \
   --auto-add-overlay -0 png -0 jpg
 mkdir -p "$STAGE/classes"
 javac --release 17 -classpath "$JAR" -d "$STAGE/classes" \
@@ -109,9 +133,9 @@ if [ ! -f "$KEYS/release.jks" ]; then
   echo "New signing key in $KEYS: back it up (losing it means no updates over this install)."
 fi
 "$BT/apksigner" sign --ks "$KEYS/release.jks" --ks-key-alias forge \
-  --ks-pass "file:$KEYS/password" --out "$OUT/forge.apk" "$STAGE/aligned.apk"
-"$BT/apksigner" verify "$OUT/forge.apk"
-ls -l "$OUT/forge.apk"
-if [ -n "$PUBLISH" ]; then
+  --ks-pass "file:$KEYS/password" --out "$OUT_APK" "$STAGE/aligned.apk"
+"$BT/apksigner" verify "$OUT_APK"
+ls -l "$OUT_APK"
+if [ -n "$PUBLISH" ] && [ "$STANDALONE_WALLPAPERS" -eq 0 ]; then
   "$HERE/../.venv/bin/python" "$HERE/../phone_updates.py" publish "$OUT/forge.apk" --notes "$PUBLISH"
 fi

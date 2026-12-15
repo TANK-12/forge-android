@@ -164,9 +164,17 @@ public final class WidgetKit {
     }
   }
 
+  public static boolean isStandaloneWallpapersApp(Context c) {
+    return c != null && "app.forge.wallpapers".equals(c.getPackageName());
+  }
+
+  public static Class<?> hostActivity(Context c) {
+    return isStandaloneWallpapersApp(c) ? WallpapersActivity.class : Main.class;
+  }
+
   public static PendingIntent openMain(Context c, int requestCode, String action,
       String extraKey, String extraVal) {
-    Intent i = new Intent(c, Main.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    Intent i = new Intent(c, hostActivity(c)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     if (action != null && !action.isEmpty()) i.setAction(action);
     if (extraKey != null && extraVal != null) i.putExtra(extraKey, extraVal);
     return PendingIntent.getActivity(c, requestCode, i,
@@ -209,8 +217,10 @@ public final class WidgetKit {
   /** JSON list of presets for the start page and future widget maker. */
   static JSONArray presetsJson(Context c) {
     AppWidgetManager m = AppWidgetManager.getInstance(c);
+    boolean standalone = isStandaloneWallpapersApp(c);
     JSONArray arr = new JSONArray();
     for (Preset p : PRESETS) {
+      if (standalone && ("relay".equals(p.category) || "quick".equals(p.id))) continue;
       int placed = 0;
       if (m != null) {
         try {

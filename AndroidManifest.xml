@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.forge.phone" android:versionCode="25" android:versionName="0.25">
+    package="app.forge.phone" android:versionCode="27" android:versionName="0.27">
   <queries><package android:name="com.limelight.noir" /></queries>
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
@@ -62,6 +62,11 @@
         <data android:mimeType="*/*" />
       </intent-filter>
     </activity>
+    <!-- Unified Wallpapers + Widgets + Particles studio (shared with standalone APK, task 2156) -->
+    <activity android:name=".WallpapersActivity" android:exported="false"
+        android:label="Forge Wallpapers"
+        android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize|density"
+        android:windowSoftInputMode="adjustResize" />
     <!-- Forge jobs, queue, next up, media and quick-launch widgets (tasks 1301 & 1591).
          AppWidgetProvider receivers are exported="true" per Android docs so strict OEM
          tablet launchers can bind and update them reliably. -->
