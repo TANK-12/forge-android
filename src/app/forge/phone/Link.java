@@ -19,6 +19,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -159,7 +161,9 @@ public final class Link {
     int a0 = b[0] & 0xff, a1 = b[1] & 0xff;
     boolean ok;
     if (b.length == 4) {
-      ok = (a0 == 127 && loopbackOk) || a0 == 10 || (a0 == 172 && a1 >= 16 && a1 <= 31)
+      String lit = written(b);
+      ok = (a0 == 127 && (loopbackOk || isRegisteredTunnelHost(lit)))
+          || a0 == 10 || (a0 == 172 && a1 >= 16 && a1 <= 31)
           || (a0 == 192 && a1 == 168) || (a0 == 169 && a1 == 254)
           || (a0 == 100 && a1 >= 64 && a1 <= 127);
     } else {
@@ -172,6 +176,25 @@ public final class Link {
 
   /** Loopback counts as home only on an emulator (Main sets it) or in the laptop's test. */
   public static boolean loopbackOk = Boolean.getBoolean("forge.test.loopback");
+
+  /** Active Forge Link local tunnel loopback IPs (127.42.X.Y) registered by ForgeLink. */
+  private static final Set<String> ACTIVE_TUNNEL_HOSTS = ConcurrentHashMap.newKeySet();
+
+  public static void registerTunnelHost(String host) {
+    if (host != null && !host.isEmpty()) ACTIVE_TUNNEL_HOSTS.add(host);
+  }
+
+  public static void unregisterTunnelHost(String host) {
+    if (host != null) ACTIVE_TUNNEL_HOSTS.remove(host);
+  }
+
+  public static void clearTunnelHosts() {
+    ACTIVE_TUNNEL_HOSTS.clear();
+  }
+
+  public static boolean isRegisteredTunnelHost(String host) {
+    return host != null && ACTIVE_TUNNEL_HOSTS.contains(host);
+  }
 
   /** Whether a normalized host is a Tailscale MagicDNS name (*.ts.net, RFC 1123 labels). */
   public static boolean isTailscaleName(String host) {
@@ -577,8 +600,8 @@ public final class Link {
     String pre = boot.cookie(PREAUTH);
     if (boot.status != 200 || pre.isEmpty()) throw new Failure(said(boot));
     if (!"paired".equals(field(boot.body, "mode"))) {
-      throw new Failure("That address is a Forge for its owner's own phone, not a home-network"
-          + " phone link. Use the Tailscale way below for it.");
+      throw new Failure("That address is set up for Forge account sign-in, not a pairing code."
+          + " Use Sign in with your Forge account below.");
     }
     String body = "{\"code\":" + quote(code == null ? "" : code) + ",\"name\":"
         + quote(name == null ? "" : name) + "}";
@@ -664,7 +687,7 @@ public final class Link {
       String check, String trustedFingerprint) throws Failure {
     String host = ownerAddress(address);
     if (host == null) {
-      throw new Failure("Enter your computer's Wi-Fi address, 100.x Tailscale address, or .ts.net name.");
+      throw new Failure("Enter your computer's Wi-Fi address, Forge Link address, or optional .ts.net name.");
     }
     if (username == null || username.trim().isEmpty() || password == null || password.isEmpty()) {
       throw new Failure("Enter both your username and password.");

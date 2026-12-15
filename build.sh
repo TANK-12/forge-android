@@ -33,7 +33,7 @@ trap 'rm -rf "${STAGE:?}"' EXIT
 mkdir -p "$STAGE/assets" "$STAGE/assets/wallpapers" "$STAGE/assets/shared"
 # Unified Wallpapers + Widgets + Particles frontend (single source of truth: apps/wallpapers/static + shared)
 cp -r "$HERE/../../apps/wallpapers/static/." "$STAGE/assets/wallpapers/"
-for sf in forge.css forge_chrome.js forge_idle.js forge_lightbox.js forge_particles.js forge_fx_preview.js; do
+for sf in forge.css forge_android_theme.css forge_chrome.js forge_idle.js forge_lightbox.js forge_particles.js forge_fx_preview.js; do
   cp "$HERE/../../shared/$sf" "$STAGE/assets/shared/$sf"
 done
 
@@ -48,6 +48,8 @@ if [ "$STANDALONE_WALLPAPERS" -eq 0 ]; then
   # The phone-only apps, fresh from the registry, plus the start page's list.
   "$HERE/../.venv/bin/python" "$HERE/../build_offline.py"
   cp -r "$HERE/assets/start" "$STAGE/assets/start"
+  # Unified Forge Android theme (shared/forge_android_theme.css, Relay task 2161)
+  cp "$HERE/../../shared/forge_android_theme.css" "$STAGE/assets/start/forge_android_theme.css"
   # The home uses Forge's own particles, sharing its registry and lifecycle.
   cp "$HERE/../../shared/forge_particles.js" "$STAGE/assets/start/forge_particles.js"
   # device strength rules and code (shared/perf/device.json, Relay task 596)

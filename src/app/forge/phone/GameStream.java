@@ -70,7 +70,7 @@ final class GameStream {
       reply = transmit(host, pin, token, path, body);
     } catch (Link.Failure error) {
       String moved = main.movedTo(host, token);
-      if (moved == null || moved.equals(host)) throw error;
+      if (moved == null || (moved.equals(host) && !ForgeLink.isTunnelAddress(moved))) throw error;
       hostRef[0] = moved;
       reply = transmit(moved, pin, main.token(moved), path, body);
     }
@@ -141,10 +141,49 @@ final class GameStream {
           Uri uri = Uri.parse(result.getString("uri"));
           // An authenticated hub may issue a pairing link, never an arbitrary intent.
           if (!"art".equals(uri.getScheme()) || uri.getPort() != 47989
-              || Link.ownerAddress(uri.getHost()) == null
+              || (Link.ownerAddress(uri.getHost()) == null && !ForgeLink.isTunnelAddress(uri.getHost()))
               || uri.getQueryParameter("pin") == null || uri.getQueryParameter("passphrase") == null)
             throw new Link.Failure("The computer returned an invalid pairing link.");
           JSONObject computer = computer(active[0]);
+          String artHost = uri.getHost();
+          // When paired with Forge Link and away from the PC's LAN, route Artemis through
+          // the peer's direct UDP Forge Link loopback tunnel (keeping the ForegroundService alive).
+          String linkPeer = computer.optString("link_peer");
+          String linkPub = computer.optString("link_pub");
+          if (!linkPeer.isEmpty() && !linkPub.isEmpty()) {
+            ForgeLink.PeerTunnel existing = ForgeLink.activeTunnel(linkPeer);
+            if (existing != null && "relay".equals(existing.currentPath())) {
+              throw new Link.Failure(
+                  "Game streaming needs a direct peer-to-peer UDP connection. Forge Link is currently on control-only relay.");
+            }
+            if (existing != null || ForgeLink.isTunnelAddress(active[0])) {
+              if (existing == null) {
+                ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(main.getApplicationContext());
+                existing = new ForgeLink.PeerTunnel(id, linkPeer, linkPub,
+                    computer.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS),
+                    Main.linkEndpointsOf(computer), true);
+                existing.connect(8000, false);
+                if ("relay".equals(existing.currentPath())) {
+                  throw new Link.Failure(
+                      "Game streaming needs a direct peer-to-peer UDP connection. Forge Link is currently on control-only relay.");
+                }
+              }
+              for (int p : ForgeLink.GAME_TCP_PORTS) {
+                try { existing.exposeTcpIfNeeded(p); } catch (java.io.IOException ignored) { /* already bound */ }
+              }
+              for (int p : ForgeLink.GAME_UDP_PORTS) {
+                try { existing.exposeUdpIfNeeded(p); } catch (java.io.IOException ignored) { /* already bound */ }
+              }
+              try {
+                ForgeLinkService.startTunnel(main, linkPeer, linkPub,
+                    computer.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS),
+                    computer.optString("name", "Your PC"), Main.linkEndpointsOf(computer), true, null);
+              } catch (RuntimeException ignored) {
+                // FGS best-effort keepalive
+              }
+              artHost = existing.loopbackIp;
+            }
+          }
           main.getSharedPreferences("streaming", 0).edit()
               .putString(ticketKey(computer, active[0]), result.getString("ticket"))
               .remove(active[0])
@@ -156,15 +195,51 @@ final class GameStream {
           intent = new Intent(Intent.ACTION_MAIN)
               .setClassName(CLIENT, "com.limelight.PcView")
               .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)
-              .putExtra("hostname", uri.getHost())
+              .putExtra("hostname", artHost)
               .putExtra("port", uri.getPort())
               .putExtra("pin", uri.getQueryParameter("pin"))
               .putExtra("passphrase", uri.getQueryParameter("passphrase"));
           // An empty query prefills the address without Artemis's OTP dialog.
           addComputer = new Intent(Intent.ACTION_VIEW,
-              Uri.parse("art://" + uri.getEncodedAuthority() + "?")).setPackage(CLIENT);
+              Uri.parse("art://" + artHost + ":" + uri.getPort() + "?")).setPackage(CLIENT);
         } else {
           JSONObject state = request(active, "/hub/api/streaming", null);
+          JSONObject comp = computer(active[0]);
+          String lp = comp.optString("link_peer");
+          String lpub = comp.optString("link_pub");
+          if (!lp.isEmpty() && !lpub.isEmpty()) {
+            ForgeLink.PeerTunnel tun = ForgeLink.activeTunnel(lp);
+            if (tun != null && "relay".equals(tun.currentPath())) {
+              throw new Link.Failure(
+                  "Game streaming needs a direct peer-to-peer UDP connection. Forge Link is currently on control-only relay.");
+            }
+            if (tun != null || ForgeLink.isTunnelAddress(active[0])) {
+              if (tun == null) {
+                ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(main.getApplicationContext());
+                tun = new ForgeLink.PeerTunnel(id, lp, lpub,
+                    comp.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS),
+                    Main.linkEndpointsOf(comp), true);
+                tun.connect(8000, false);
+                if ("relay".equals(tun.currentPath())) {
+                  throw new Link.Failure(
+                      "Game streaming needs a direct peer-to-peer UDP connection. Forge Link is currently on control-only relay.");
+                }
+              }
+              for (int p : ForgeLink.GAME_TCP_PORTS) {
+                try { tun.exposeTcpIfNeeded(p); } catch (java.io.IOException ignored) { /* already bound */ }
+              }
+              for (int p : ForgeLink.GAME_UDP_PORTS) {
+                try { tun.exposeUdpIfNeeded(p); } catch (java.io.IOException ignored) { /* already bound */ }
+              }
+              try {
+                ForgeLinkService.startTunnel(main, lp, lpub,
+                    comp.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS),
+                    comp.optString("name", "Your PC"), Main.linkEndpointsOf(comp), true, null);
+              } catch (RuntimeException ignored) {
+                // FGS best-effort keepalive
+              }
+            }
+          }
           String hostUuid = state.getString("uuid");
           if (!complete(active, hostUuid))
             throw new Link.Failure("Finish connecting in Artemis, then return to Forge and tap Refresh.");

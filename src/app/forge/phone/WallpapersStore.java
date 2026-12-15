@@ -14,9 +14,14 @@ import java.io.FileOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -53,10 +58,16 @@ final class WallpapersStore {
   private static final String KEY_CURRENT = "current_wall";
   private static final String CLOUD_MANIFEST =
       "https://raw.githubusercontent.com/TANK-12/forge-wallpapers/main/manifest.json";
-  static final int MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-  private static final long MAX_ZIP_BYTES = 260L * 1024 * 1024;
-  private static final long MAX_DECOMPRESSED_BYTES = 520L * 1024 * 1024;
-  private static final int MAX_REPO_IMAGES = 300;
+  static final int MAX_IMAGE_BYTES = 100 * 1024 * 1024;
+  private static final long MAX_ZIP_BYTES = 4L * 1024 * 1024 * 1024;
+  private static final long MAX_DECOMPRESSED_BYTES = 6L * 1024 * 1024 * 1024;
+  private static final int MAX_REPO_IMAGES = 10_000;
+  private static final long MIN_FREE_STORAGE_BYTES = 150L * 1024 * 1024;
+  private static final int CONNECT_TIMEOUT_MS = 12_000;
+  private static final int READ_TIMEOUT_MS = 25_000;
+  private static final long STALL_TIMEOUT_MS = 35_000L;
+  private static final long TOTAL_JOB_TIMEOUT_MS = 30L * 60_000L;
+  private static final int DHASH_MAX_DIST = 4;
   private static final Pattern GH_REPO_RE =
       Pattern.compile("(?:https?://github\\.com/)?([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\\.git)?(?:/.*)?$");
   private static final Pattern VARIANT_RE =
@@ -82,7 +93,29 @@ final class WallpapersStore {
     volatile long total = 0;
     volatile int saved = 0;
     volatile String problem = "";
+    volatile long startedAt = System.currentTimeMillis();
+    volatile long lastProgressAt = System.currentTimeMillis();
+    volatile HttpURLConnection activeConn = null;
     final AtomicBoolean stop = new AtomicBoolean(false);
+    final AtomicBoolean timedOut = new AtomicBoolean(false);
+
+    void touch() {
+      lastProgressAt = System.currentTimeMillis();
+    }
+
+    boolean isActive() {
+      return "waiting".equals(state) || "downloading".equals(state) || "unpacking".equals(state);
+    }
+
+    void abortConn() {
+      HttpURLConnection conn = activeConn;
+      if (conn != null) {
+        try {
+          conn.disconnect();
+        } catch (RuntimeException ignored) {
+        }
+      }
+    }
 
     JSONObject toJson() throws JSONException {
       return new JSONObject()
@@ -91,6 +124,15 @@ final class WallpapersStore {
           .put("total", total)
           .put("saved", saved)
           .put("problem", problem);
+    }
+  }
+
+  private static final class HttpStatusException extends IOException {
+    final int code;
+
+    HttpStatusException(int code, String message) {
+      super(message);
+      this.code = code;
     }
   }
 
@@ -130,15 +172,22 @@ final class WallpapersStore {
 
   private final Context app;
   private final File rootDir;
+  private final File hashCacheFile;
   private final SharedPreferences prefs;
   private final Map<String, JobState> jobs = new ConcurrentHashMap<>();
+  private final Map<String, String[]> hashCache = new ConcurrentHashMap<>();
+  private final Map<String, Set<String>> duplicateAliases = new ConcurrentHashMap<>();
+  private volatile boolean hashCacheLoaded = false;
+  private volatile boolean hashCacheDirty = false;
   private volatile JSONObject cachedManifest = null;
   private volatile long cloudFetchedAt = 0;
+  private volatile String cloudManifestStatus = "unknown"; // ok, missing, offline, unknown
 
   private WallpapersStore(Context context) {
     app = context.getApplicationContext();
     rootDir = new File(app.getFilesDir(), "wallpapers");
     rootDir.mkdirs();
+    hashCacheFile = new File(rootDir, ".content_hashes.json");
     prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
   }
 
@@ -164,13 +213,22 @@ final class WallpapersStore {
   synchronized Set<String> setFavourite(String name, boolean on) {
     Set<String> favs = favourites();
     if (name != null && !name.isEmpty()) {
-      if (on) favs.add(name);
-      else favs.remove(name);
+      if (on) {
+        favs.add(name);
+      } else {
+        favs.remove(name);
+        Set<String> aliases = duplicateAliases.get(name);
+        if (aliases != null) favs.removeAll(aliases);
+      }
     }
+    saveFavouritesLocked(favs);
+    return favs;
+  }
+
+  private synchronized void saveFavouritesLocked(Set<String> favs) {
     JSONArray a = new JSONArray();
     for (String s : favs) a.put(s);
     prefs.edit().putString(KEY_FAVS, a.toString()).apply();
-    return favs;
   }
 
   void setCurrent(String name) {
@@ -257,13 +315,14 @@ final class WallpapersStore {
     return out.toString();
   }
 
-  /** Build the /api/wallpapers response from bundled Forge themes + local downloaded packs. */
+  /** Build the /api/wallpapers response from bundled Forge themes + local downloaded packs,
+   *  deduplicated across all sources by content hash (SHA-256 + perceptual dHash). */
   JSONObject wallpapersJson() throws JSONException {
     Set<String> favs = favourites();
     List<JSONObject> rows = new ArrayList<>();
-    Map<String, Integer> folderCounts = new LinkedHashMap<>();
+    Map<String, Integer> rawFolderCounts = new LinkedHashMap<>();
 
-    scanLocalDir(rootDir, "", favs, rows, folderCounts);
+    scanLocalDir(rootDir, "", favs, rows, rawFolderCounts);
 
     for (Themes.Theme t : Themes.all(app)) {
       if (t.wall == null || t.wall.isEmpty()) continue;
@@ -284,10 +343,22 @@ final class WallpapersStore {
           .put("small", false)
           .put("colors", new JSONArray(colourHints(t.label + " " + t.wall)));
       rows.add(row);
-      folderCounts.put("themes", folderCounts.getOrDefault("themes", 0) + 1);
     }
 
+    int duplicatesHidden = deduplicateRows(rows);
     attachVariants(rows);
+
+    Map<String, Integer> folderCounts = new LinkedHashMap<>();
+    int uniqueCount = 0;
+    for (JSONObject r : rows) {
+      if (r.has("duplicate_of") && !r.isNull("duplicate_of")) continue;
+      if (r.has("variant_of") && !r.isNull("variant_of")) continue;
+      uniqueCount++;
+      String folder = r.optString("folder", "");
+      if (!folder.isEmpty()) {
+        folderCounts.put(folder, folderCounts.getOrDefault(folder, 0) + 1);
+      }
+    }
 
     JSONArray wallpapersArr = new JSONArray();
     for (JSONObject r : rows) wallpapersArr.put(r);
@@ -319,7 +390,287 @@ final class WallpapersStore {
         .put("forge_follows_desktop", false)
         .put("live", "")
         .put("folder", "On this device")
-        .put("index", new JSONObject().put("running", false).put("done", rows.size()).put("total", rows.size()).put("error", ""));
+        .put("unique_count", uniqueCount)
+        .put("duplicates_hidden", duplicatesHidden)
+        .put("index", new JSONObject().put("running", false).put("done", uniqueCount).put("total", rows.size()).put("error", ""));
+  }
+
+  // --- Cross-source content-hash deduplication (SHA-256 + 64-bit dHash) ------
+
+  private synchronized void ensureHashCacheLoaded() {
+    if (hashCacheLoaded) return;
+    hashCacheLoaded = true;
+    if (!hashCacheFile.isFile()) return;
+    try (InputStream in = new FileInputStream(hashCacheFile)) {
+      byte[] raw = readAll(in, 4 * 1024 * 1024);
+      JSONObject doc = new JSONObject(new String(raw, StandardCharsets.UTF_8));
+      Iterator<String> it = doc.keys();
+      while (it.hasNext()) {
+        String k = it.next();
+        JSONObject v = doc.optJSONObject(k);
+        if (v != null) {
+          hashCache.put(k, new String[] {v.optString("sha256", ""), v.optString("dhash", "")});
+        }
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
+  private synchronized void flushHashCache() {
+    if (!hashCacheDirty) return;
+    hashCacheDirty = false;
+    try {
+      JSONObject doc = new JSONObject();
+      for (Map.Entry<String, String[]> e : hashCache.entrySet()) {
+        String[] pair = e.getValue();
+        doc.put(e.getKey(), new JSONObject().put("sha256", pair[0]).put("dhash", pair[1]));
+      }
+      File tmp = new File(rootDir, ".content_hashes.json.tmp");
+      try (FileOutputStream fos = new FileOutputStream(tmp)) {
+        fos.write(doc.toString().getBytes(StandardCharsets.UTF_8));
+      }
+      if (!tmp.renameTo(hashCacheFile)) {
+        tmp.delete();
+      }
+    } catch (Exception ignored) {
+    }
+  }
+
+  private String[] hashesForRow(JSONObject row) {
+    ensureHashCacheLoaded();
+    String name = row.optString("name", "");
+    String cacheKey = name.startsWith("themes/")
+        ? "asset:" + name
+        : "local:" + name + "|" + row.optLong("bytes", 0) + "|" + row.optLong("mtime", 0);
+    String[] cached = hashCache.get(cacheKey);
+    if (cached != null && !cached[0].isEmpty()) return cached;
+
+    String sha = "";
+    try (InputStream in = openImageStream(name)) {
+      if (in != null) sha = sha256Hex(in);
+    } catch (IOException ignored) {
+    }
+    String dhash = computeDHashHex(name);
+    String[] pair = new String[] {sha, dhash};
+    if (!sha.isEmpty()) {
+      hashCache.put(cacheKey, pair);
+      hashCacheDirty = true;
+    }
+    return pair;
+  }
+
+  private static String sha256Hex(InputStream in) throws IOException {
+    try {
+      MessageDigest md = MessageDigest.getInstance("SHA-256");
+      byte[] buf = new byte[32768];
+      int n;
+      while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+      byte[] digest = md.digest();
+      StringBuilder sb = new StringBuilder(digest.length * 2);
+      for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+      return sb.toString();
+    } catch (NoSuchAlgorithmException e) {
+      return "";
+    }
+  }
+
+  private static String sha256File(File f) {
+    try (InputStream in = new FileInputStream(f)) {
+      return sha256Hex(in);
+    } catch (IOException e) {
+      return "";
+    }
+  }
+
+  private String computeDHashHex(String name) {
+    Bitmap bmp = null;
+    Bitmap small = null;
+    try {
+      BitmapFactory.Options o = new BitmapFactory.Options();
+      o.inJustDecodeBounds = true;
+      try (InputStream probe = openImageStream(name)) {
+        if (probe == null) return "";
+        BitmapFactory.decodeStream(probe, null, o);
+      }
+      if (o.outWidth <= 0 || o.outHeight <= 0) return "";
+      int sample = 1;
+      int big = Math.max(o.outWidth, o.outHeight);
+      while (big / (sample * 2) >= 64) sample *= 2;
+      o.inJustDecodeBounds = false;
+      o.inSampleSize = sample;
+      o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+      try (InputStream in = openImageStream(name)) {
+        if (in == null) return "";
+        bmp = BitmapFactory.decodeStream(in, null, o);
+      }
+      if (bmp == null) return "";
+      small = Bitmap.createScaledBitmap(bmp, 9, 8, true);
+      long bits = 0L;
+      int idx = 0;
+      for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 8; x++) {
+          int c1 = small.getPixel(x, y);
+          int c2 = small.getPixel(x + 1, y);
+          int l1 = (((c1 >> 16) & 0xff) * 30 + ((c1 >> 8) & 0xff) * 59 + (c1 & 0xff) * 11);
+          int l2 = (((c2 >> 16) & 0xff) * 30 + ((c2 >> 8) & 0xff) * 59 + (c2 & 0xff) * 11);
+          if (l1 > l2) bits |= (1L << idx);
+          idx++;
+        }
+      }
+      return String.format(Locale.US, "%016x", bits);
+    } catch (Exception | OutOfMemoryError e) {
+      return "";
+    } finally {
+      if (small != null && small != bmp) small.recycle();
+      if (bmp != null) bmp.recycle();
+    }
+  }
+
+  private static int sourcePriority(JSONObject row) {
+    String folder = row.optString("folder", "");
+    if ("themes".equals(folder)) return 2;
+    if ("my-picks".equals(folder)) return 1;
+    if (folder.startsWith("gh-")) return 0;
+    return 3; // named cloud pack / curated set folders win over gh-* repo dumps
+  }
+
+  private static int compareCanonical(JSONObject a, JSONObject b) {
+    long areaA = (long) a.optInt("width", 0) * a.optInt("height", 0);
+    long areaB = (long) b.optInt("width", 0) * b.optInt("height", 0);
+    long maxArea = Math.max(areaA, areaB);
+    if (maxArea > 0 && Math.abs(areaA - areaB) > maxArea / 20) {
+      return Long.compare(areaB, areaA); // significantly higher resolution wins
+    }
+    int prioCmp = Integer.compare(sourcePriority(b), sourcePriority(a));
+    if (prioCmp != 0) return prioCmp;
+    int bytesCmp = Long.compare(b.optLong("bytes", 0), a.optLong("bytes", 0));
+    if (bytesCmp != 0) return bytesCmp;
+    return a.optString("name", "").compareToIgnoreCase(b.optString("name", ""));
+  }
+
+  /** Deduplicate rows across all sources (built-in themes, cloud packs, GitHub
+   *  imports, local my-picks) by exact SHA-256 and perceptual 64-bit dHash. */
+  private int deduplicateRows(List<JSONObject> rows) throws JSONException {
+    int n = rows.size();
+    if (n < 2) return 0;
+    String[] shas = new String[n];
+    long[] dhashes = new long[n];
+    boolean[] hasDhash = new boolean[n];
+    double[] aspects = new double[n];
+    int[] parent = new int[n];
+    for (int i = 0; i < n; i++) {
+      parent[i] = i;
+      JSONObject r = rows.get(i);
+      String[] pair = hashesForRow(r);
+      shas[i] = pair[0];
+      if (pair[1] != null && pair[1].length() == 16) {
+        try {
+          dhashes[i] = Long.parseUnsignedLong(pair[1], 16);
+          hasDhash[i] = true;
+        } catch (NumberFormatException ignored) {
+        }
+      }
+      int w = r.optInt("width", 0);
+      int h = r.optInt("height", 0);
+      aspects[i] = (w > 0 && h > 0) ? ((double) w / (double) h) : 0.0;
+    }
+    flushHashCache();
+
+    // 1. Exact SHA-256 matches in O(N)
+    Map<String, Integer> firstBySha = new HashMap<>();
+    for (int i = 0; i < n; i++) {
+      if (shas[i] == null || shas[i].isEmpty()) continue;
+      Integer first = firstBySha.get(shas[i]);
+      if (first == null) firstBySha.put(shas[i], i);
+      else ufUnion(parent, first, i);
+    }
+
+    // 2. Perceptual dHash matches (catches re-encoded gallery / WhatsApp copies)
+    for (int i = 0; i < n; i++) {
+      if (!hasDhash[i] || aspects[i] <= 0.0) continue;
+      for (int j = i + 1; j < n; j++) {
+        if (!hasDhash[j] || aspects[j] <= 0.0) continue;
+        if (ufFind(parent, i) == ufFind(parent, j)) continue;
+        double ratio = Math.max(aspects[i] / aspects[j], aspects[j] / aspects[i]);
+        if (ratio > 1.08) continue;
+        if (Long.bitCount(dhashes[i] ^ dhashes[j]) <= DHASH_MAX_DIST) {
+          ufUnion(parent, i, j);
+        }
+      }
+    }
+
+    Map<Integer, List<Integer>> groups = new LinkedHashMap<>();
+    for (int i = 0; i < n; i++) {
+      groups.computeIfAbsent(ufFind(parent, i), k -> new ArrayList<>()).add(i);
+    }
+
+    int hidden = 0;
+    Map<String, Set<String>> newAliases = new HashMap<>();
+    Set<String> persistedFavs = favourites();
+    boolean favsMigrated = false;
+    for (List<Integer> members : groups.values()) {
+      if (members.size() < 2) continue;
+      int bestIdx = members.get(0);
+      for (int k = 1; k < members.size(); k++) {
+        int idx = members.get(k);
+        if (compareCanonical(rows.get(idx), rows.get(bestIdx)) < 0) {
+          bestIdx = idx;
+        }
+      }
+      JSONObject primary = rows.get(bestIdx);
+      String primaryName = primary.optString("name", "");
+      boolean anyFav = primary.optBoolean("favourite", false);
+      Set<String> mergedColors = new HashSet<>();
+      Set<String> aliasSet = new HashSet<>();
+      JSONArray pc = primary.optJSONArray("colors");
+      if (pc != null) {
+        for (int c = 0; c < pc.length(); c++) mergedColors.add(pc.optString(c));
+      }
+      for (int idx : members) {
+        if (idx == bestIdx) continue;
+        JSONObject dup = rows.get(idx);
+        String dupName = dup.optString("name", "");
+        if (!dupName.isEmpty()) aliasSet.add(dupName);
+        if (dup.optBoolean("favourite", false)) anyFav = true;
+        if (persistedFavs.remove(dupName)) favsMigrated = true;
+        JSONArray dc = dup.optJSONArray("colors");
+        if (dc != null) {
+          for (int c = 0; c < dc.length(); c++) mergedColors.add(dc.optString(c));
+        }
+        dup.put("duplicate_of", primaryName);
+        hidden++;
+      }
+      if (anyFav) {
+        if (persistedFavs.add(primaryName)) favsMigrated = true;
+      }
+      primary.put("favourite", anyFav);
+      if (!mergedColors.isEmpty()) {
+        primary.put("colors", new JSONArray(mergedColors));
+      }
+      if (!primaryName.isEmpty() && !aliasSet.isEmpty()) {
+        newAliases.put(primaryName, aliasSet);
+      }
+    }
+    duplicateAliases.clear();
+    duplicateAliases.putAll(newAliases);
+    if (favsMigrated) {
+      saveFavouritesLocked(persistedFavs);
+    }
+    return hidden;
+  }
+
+  private static int ufFind(int[] parent, int i) {
+    while (parent[i] != i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  }
+
+  private static void ufUnion(int[] parent, int a, int b) {
+    int ra = ufFind(parent, a);
+    int rb = ufFind(parent, b);
+    if (ra != rb) parent[rb] = ra;
   }
 
   private void scanLocalDir(File dir, String relPrefix, Set<String> favs,
@@ -359,6 +710,7 @@ final class WallpapersStore {
   private void attachVariants(List<JSONObject> rows) throws JSONException {
     Map<String, Map<String, JSONObject>> groups = new HashMap<>();
     for (JSONObject r : rows) {
+      if (r.has("duplicate_of") && !r.isNull("duplicate_of")) continue;
       String name = r.optString("name", "");
       int slash = name.lastIndexOf('/');
       String dir = slash >= 0 ? name.substring(0, slash + 1) : "";
@@ -499,7 +851,7 @@ final class WallpapersStore {
   /** Save an uploaded gallery picture into my-picks/. */
   String saveUpload(String rawName, byte[] data) throws IOException {
     if (data == null || data.length == 0) throw new IOException("empty file");
-    if (data.length > MAX_IMAGE_BYTES) throw new IOException("picture is over 20 MB");
+    if (data.length > MAX_IMAGE_BYTES) throw new IOException("picture is over 100 MB");
     if (!hasImageMagic(data)) throw new IOException("not a JPG, PNG or WebP image");
     String ext = (data[0] & 0xff) == 0x89 ? ".png"
         : (data[0] == 'R' && data[1] == 'I') ? ".webp" : ".jpg";
@@ -537,15 +889,28 @@ final class WallpapersStore {
     if (cachedManifest != null && (now - cloudFetchedAt) < 120_000L) {
       return cachedManifest;
     }
+    if ("missing".equals(cloudManifestStatus) && (now - cloudFetchedAt) < 60_000L) {
+      return new JSONObject();
+    }
     try {
-      byte[] raw = httpGetBytes(CLOUD_MANIFEST, 2 * 1024 * 1024, new AtomicBoolean(false));
+      byte[] raw = httpGetBytes(CLOUD_MANIFEST, 2 * 1024 * 1024, new AtomicBoolean(false), null);
       JSONObject doc = new JSONObject(new String(raw, StandardCharsets.UTF_8));
       if (doc.optJSONArray("sets") != null) {
         cachedManifest = doc;
         cloudFetchedAt = now;
+        cloudManifestStatus = "ok";
         return doc;
       }
+    } catch (HttpStatusException e) {
+      cloudFetchedAt = now;
+      if (e.code == 404) {
+        cloudManifestStatus = "missing";
+      } else {
+        cloudManifestStatus = "offline";
+      }
+      Log.w(TAG, "cloud manifest HTTP " + e.code + ": " + e.getMessage());
     } catch (Exception e) {
+      cloudManifestStatus = "offline";
       Log.w(TAG, "cloud manifest fetch skipped: " + e.getMessage());
     }
     return cachedManifest != null ? cachedManifest : new JSONObject();
@@ -671,11 +1036,18 @@ final class WallpapersStore {
     suggested.put(new JSONObject()
         .put("label", "ML4W Wallpapers")
         .put("url", "https://github.com/mylinuxforwork/wallpaper")
-        .put("about", "Large curated Linux & desktop wallpaper collection"));
-    suggested.put(new JSONObject()
+        .put("about", "Large curated Linux & desktop wallpaper collection")
+        .put("available", true));
+    boolean forgeMissing = "missing".equals(cloudManifestStatus);
+    JSONObject forgeSug = new JSONObject()
         .put("label", "Forge Wallpapers")
         .put("url", "https://github.com/TANK-12/forge-wallpapers")
-        .put("about", "Emerson's Forge wallpaper sets"));
+        .put("about", "Curated Forge wallpaper sets")
+        .put("available", !forgeMissing);
+    if (forgeMissing) {
+      forgeSug.put("status", "not published yet");
+    }
+    suggested.put(forgeSug);
 
     return new JSONObject()
         .put("collections", new JSONArray())
@@ -750,11 +1122,42 @@ final class WallpapersStore {
 
   boolean startDownload(final String packId) {
     JobState existing = jobs.get(packId);
-    if (existing != null && ("downloading".equals(existing.state) || "unpacking".equals(existing.state))) {
-      return true;
+    if (existing != null && existing.isActive()) {
+      long idle = System.currentTimeMillis() - existing.lastProgressAt;
+      if (idle < STALL_TIMEOUT_MS) {
+        return true;
+      }
+      existing.timedOut.set(true);
+      existing.stop.set(true);
+      existing.abortConn();
+      existing.state = "failed";
+      existing.problem = "Download timed out — check your connection and try again.";
     }
     final JobState job = new JobState();
     jobs.put(packId, job);
+    Thread watchdog = new Thread(() -> {
+      while (job.isActive() && !job.stop.get()) {
+        try {
+          Thread.sleep(2000);
+        } catch (InterruptedException ignored) {
+          return;
+        }
+        if (!job.isActive() || job.stop.get()) return;
+        long now = System.currentTimeMillis();
+        if (now - job.lastProgressAt > STALL_TIMEOUT_MS
+            || now - job.startedAt > TOTAL_JOB_TIMEOUT_MS) {
+          job.timedOut.set(true);
+          job.stop.set(true);
+          job.state = "failed";
+          job.problem = "Download timed out — check your connection and try again.";
+          job.abortConn();
+          return;
+        }
+      }
+    }, "forge-pack-watchdog");
+    watchdog.setDaemon(true);
+    watchdog.start();
+
     new Thread(() -> {
       try {
         if (packId.startsWith("cloud:")) {
@@ -765,12 +1168,44 @@ final class WallpapersStore {
           job.state = "failed";
           job.problem = "Unknown pack";
         }
-      } catch (Exception e) {
-        job.state = job.stop.get() ? "stopped" : "failed";
-        job.problem = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+      } catch (Exception | OutOfMemoryError e) {
+        if (job.timedOut.get()) {
+          job.state = "failed";
+          job.problem = "Download timed out — check your connection and try again.";
+        } else if (job.stop.get()) {
+          job.state = "stopped";
+          job.problem = "";
+        } else {
+          job.state = "failed";
+          job.problem = e instanceof Exception
+              ? friendlyDownloadError((Exception) e)
+              : "Not enough memory for this download.";
+        }
+      } finally {
+        job.activeConn = null;
       }
     }, "forge-pack-dl").start();
     return true;
+  }
+
+  private static String friendlyDownloadError(Exception e) {
+    if (e instanceof SocketTimeoutException) {
+      return "Download timed out — check your connection and try again.";
+    }
+    if (e instanceof UnknownHostException || e instanceof ConnectException) {
+      return "Could not reach GitHub — check your internet connection.";
+    }
+    if (e instanceof HttpStatusException) {
+      int code = ((HttpStatusException) e).code;
+      if (code == 404) return "Not published yet (repository not found on GitHub).";
+      if (code == 403 || code == 429) return "GitHub rate limit reached — try again in a few minutes.";
+      return "GitHub answered HTTP " + code + ".";
+    }
+    String msg = e.getMessage();
+    if (msg != null && msg.contains("HTTP 404")) {
+      return "Not published yet (repository not found on GitHub).";
+    }
+    return (msg != null && !msg.isEmpty()) ? msg : e.getClass().getSimpleName();
   }
 
   void stopDownload(String packId) {
@@ -778,6 +1213,7 @@ final class WallpapersStore {
     if (j != null) {
       j.stop.set(true);
       j.state = "stopped";
+      new Thread(j::abortConn, "forge-pack-stop").start();
     }
   }
 
@@ -813,7 +1249,8 @@ final class WallpapersStore {
       File[] files = dir.listFiles();
       if (files != null) {
         for (File f : files) {
-          if (f.isFile() && isImageName(f.getName())) f.delete();
+          String fn = f.getName();
+          if (f.isFile() && (isImageName(fn) || fn.endsWith(".part"))) f.delete();
         }
       }
       dir.delete();
@@ -844,7 +1281,9 @@ final class WallpapersStore {
     if (files.isEmpty()) throw new IOException("Pack has no downloadable files");
     if (!isAllowedRemoteHost(rawBase)) throw new IOException("Unsupported cloud pack host");
 
+    if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
     job.state = "downloading";
+    job.touch();
     long total = target.optLong("bytes", 0);
     if (total <= 0) {
       for (String[] f : files) {
@@ -852,8 +1291,9 @@ final class WallpapersStore {
       }
     }
     job.total = total;
+    int skipped = 0;
     for (String[] entry : files) {
-      if (job.stop.get()) { job.state = "stopped"; return; }
+      if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
       String relPath = entry[0].replaceAll("^/+", "");
       String fname = new File(relPath).getName();
       if (fname.isEmpty() || !isImageName(fname)) continue;
@@ -861,17 +1301,34 @@ final class WallpapersStore {
       if (out.isFile() && out.length() > 0) {
         job.done += out.length();
         job.saved++;
+        job.touch();
         continue;
       }
       String url = rawBase + "/" + relPath;
       if (!isAllowedRemoteHost(url)) continue;
-      byte[] bytes = httpGetBytes(url, MAX_IMAGE_BYTES, job.stop);
-      if (!hasImageMagic(bytes)) continue;
-      try (FileOutputStream fos = new FileOutputStream(out)) {
-        fos.write(bytes);
+      if (destDir.getUsableSpace() < MIN_FREE_STORAGE_BYTES) {
+        throw new IOException("Device storage is almost full — free space needed to finish download.");
       }
-      job.done += bytes.length;
-      job.saved++;
+      try {
+        if (!httpDownloadToFile(url, out, MAX_IMAGE_BYTES, job)) {
+          skipped++;
+          continue;
+        }
+        job.saved++;
+        job.touch();
+      } catch (HttpStatusException e) {
+        if (e.code == 404) {
+          skipped++;
+          continue;
+        }
+        throw e;
+      }
+    }
+    if (job.saved == 0 && skipped > 0) {
+      throw new HttpStatusException(404, "Not published yet (files missing on GitHub).");
+    }
+    if (skipped > 0) {
+      job.problem = skipped + " picture(s) unavailable.";
     }
     job.state = "done";
   }
@@ -894,16 +1351,26 @@ final class WallpapersStore {
 
   private void downloadZipInto(String urlStr, File destDir, JobState job) throws Exception {
     if (!isAllowedRemoteHost(urlStr)) throw new IOException("Only GitHub HTTPS downloads are allowed");
+    if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
     job.state = "downloading";
+    job.touch();
     HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-    c.setConnectTimeout(15000);
-    c.setReadTimeout(45000);
+    c.setConnectTimeout(CONNECT_TIMEOUT_MS);
+    c.setReadTimeout(READ_TIMEOUT_MS);
     c.setInstanceFollowRedirects(true);
+    job.activeConn = c;
+    if (job.stop.get()) {
+      c.disconnect();
+      job.activeConn = null;
+      job.state = job.timedOut.get() ? "failed" : "stopped";
+      return;
+    }
     try {
       int code = c.getResponseCode();
-      if (code != 200) throw new IOException("GitHub answered HTTP " + code);
+      if (code != 200) throw new HttpStatusException(code, "GitHub answered HTTP " + code);
+      job.touch();
       long len = c.getContentLengthLong();
-      if (len > MAX_ZIP_BYTES) throw new IOException("Repository archive exceeds 260 MB limit");
+      if (len > MAX_ZIP_BYTES) throw new IOException("Repository archive exceeds 4 GB safety limit");
       if (len > 0) job.total = len;
       job.state = "unpacking";
       byte[] buf = new byte[32768];
@@ -912,66 +1379,207 @@ final class WallpapersStore {
       try (ZipInputStream zis = new ZipInputStream(capped)) {
         ZipEntry entry;
         while ((entry = zis.getNextEntry()) != null) {
-          if (job.stop.get()) { job.state = "stopped"; return; }
-          job.done = capped.bytesRead();
+          if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
+          long readNow = capped.bytesRead();
+          if (readNow != job.done) {
+            job.done = readNow;
+            job.touch();
+          }
           if (entry.isDirectory()) continue;
-          String base = new File(entry.getName()).getName();
+          String entryPath = entry.getName().replace('\\', '/');
+          String base = new File(entryPath).getName();
           boolean keep = !base.isEmpty() && !base.startsWith(".") && isImageName(base)
               && job.saved < MAX_REPO_IMAGES;
-          File out = keep ? new File(destDir, base) : null;
-          if (out != null && out.isFile() && out.length() > 0) {
-            keep = false;
-            job.saved++;
+          if (keep && destDir.getUsableSpace() < MIN_FREE_STORAGE_BYTES) {
+            throw new IOException("Device storage is almost full — free space needed to finish import.");
           }
-          ByteArrayOutputStream imgBuf = keep ? new ByteArrayOutputStream() : null;
-          int n;
+          File part = keep ? new File(destDir, "." + base + ".part") : null;
+          FileOutputStream partOut = null;
+          byte[] head = new byte[12];
+          int headLen = 0;
+          long imgBytes = 0;
           boolean tooBig = false;
-          while ((n = zis.read(buf)) > 0) {
-            if (job.stop.get()) { job.state = "stopped"; return; }
-            totalDecompressed += n;
-            job.done = capped.bytesRead();
-            if (totalDecompressed > MAX_DECOMPRESSED_BYTES) {
-              throw new IOException("archive exceeded unpacked size cap");
-            }
-            if (imgBuf != null) {
-              if (imgBuf.size() + n > MAX_IMAGE_BYTES) {
-                imgBuf = null;
-                tooBig = true;
-              } else {
-                imgBuf.write(buf, 0, n);
+          MessageDigest md = null;
+          if (keep) {
+            try { md = MessageDigest.getInstance("SHA-256"); } catch (NoSuchAlgorithmException ignored) {}
+            partOut = new FileOutputStream(part);
+          }
+          boolean renamed = false;
+          try {
+            int n;
+            while ((n = zis.read(buf)) > 0) {
+              if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
+              totalDecompressed += n;
+              job.done = capped.bytesRead();
+              job.touch();
+              if (totalDecompressed > MAX_DECOMPRESSED_BYTES) {
+                throw new IOException("archive exceeded unpacked size cap");
+              }
+              if (partOut != null) {
+                imgBytes += n;
+                if (imgBytes > MAX_IMAGE_BYTES) {
+                  tooBig = true;
+                  partOut.close();
+                  partOut = null;
+                  if (part != null) part.delete();
+                } else {
+                  if (headLen < head.length) {
+                    int take = Math.min(n, head.length - headLen);
+                    System.arraycopy(buf, 0, head, headLen, take);
+                    headLen += take;
+                  }
+                  if (md != null) md.update(buf, 0, n);
+                  partOut.write(buf, 0, n);
+                }
               }
             }
+            if (partOut != null) {
+              partOut.close();
+              partOut = null;
+            }
+            if (!keep || tooBig || part == null || headLen < 12 || !hasImageMagic(head)) {
+              continue;
+            }
+            String newSha = "";
+            if (md != null) {
+              byte[] dig = md.digest();
+              StringBuilder sb = new StringBuilder(dig.length * 2);
+              for (byte b : dig) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+              newSha = sb.toString();
+            }
+            File out = uniqueDestFile(destDir, base, newSha);
+            if (out == null) {
+              // Identical file already present in this folder
+              job.saved++;
+              job.touch();
+              continue;
+            }
+            if (part.renameTo(out)) {
+              renamed = true;
+              job.saved++;
+              job.touch();
+            }
+          } finally {
+            if (partOut != null) {
+              try { partOut.close(); } catch (IOException ignored) {}
+            }
+            if (part != null && !renamed) {
+              part.delete();
+            }
           }
-          if (!keep || tooBig || imgBuf == null || out == null) continue;
-          byte[] bytes = imgBuf.toByteArray();
-          if (!hasImageMagic(bytes)) continue;
-          try (FileOutputStream fos = new FileOutputStream(out)) {
-            fos.write(bytes);
-          }
-          job.saved++;
         }
       }
       job.done = capped.bytesRead();
+      job.touch();
       job.state = "done";
     } finally {
+      job.activeConn = null;
       c.disconnect();
     }
   }
 
-  private static byte[] httpGetBytes(String urlStr, int maxBytes, AtomicBoolean stop) throws IOException {
+  /** Pick destination file inside destDir; returns null if an existing file has
+   *  the exact same SHA-256 content, otherwise finds a non-colliding name so
+   *  images in different subfolders with the same basename are never dropped. */
+  private static File uniqueDestFile(File destDir, String base, String newSha) {
+    File direct = new File(destDir, base);
+    if (!direct.exists()) return direct;
+    if (!newSha.isEmpty() && newSha.equals(sha256File(direct))) return null;
+    int dot = base.lastIndexOf('.');
+    String stem = dot > 0 ? base.substring(0, dot) : base;
+    String ext = dot > 0 ? base.substring(dot) : "";
+    for (int i = 2; i < 1000; i++) {
+      File cand = new File(destDir, stem + "-" + i + ext);
+      if (!cand.exists()) return cand;
+      if (!newSha.isEmpty() && newSha.equals(sha256File(cand))) return null;
+    }
+    return null;
+  }
+
+  private static boolean httpDownloadToFile(String urlStr, File dest, int maxBytes, JobState job) throws IOException {
+    if (!urlStr.startsWith("https://")) throw new IOException("HTTPS required");
+    if (job.stop.get()) throw new IOException("stopped");
+    HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+    c.setConnectTimeout(CONNECT_TIMEOUT_MS);
+    c.setReadTimeout(READ_TIMEOUT_MS);
+    c.setInstanceFollowRedirects(true);
+    job.activeConn = c;
+    if (job.stop.get()) {
+      c.disconnect();
+      job.activeConn = null;
+      throw new IOException("stopped");
+    }
+    File part = new File(dest.getParentFile(), "." + dest.getName() + ".part");
+    boolean renamed = false;
+    try {
+      int code = c.getResponseCode();
+      if (code != 200) throw new HttpStatusException(code, "HTTP " + code);
+      job.touch();
+      long len = c.getContentLengthLong();
+      if (len > maxBytes) throw new IOException("file too large");
+      byte[] head = new byte[12];
+      int headLen = 0;
+      long total = 0;
+      try (InputStream in = new CappedInputStream(c.getInputStream(), maxBytes, job.stop);
+           FileOutputStream fos = new FileOutputStream(part)) {
+        byte[] buf = new byte[32768];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+          total += n;
+          if (total > maxBytes) throw new IOException("file too large");
+          if (headLen < head.length) {
+            int take = Math.min(n, head.length - headLen);
+            System.arraycopy(buf, 0, head, headLen, take);
+            headLen += take;
+          }
+          fos.write(buf, 0, n);
+          job.done += n;
+          job.touch();
+        }
+      }
+      if (headLen < 12 || !hasImageMagic(head)) {
+        return false;
+      }
+      renamed = part.renameTo(dest);
+      return renamed;
+    } finally {
+      job.activeConn = null;
+      c.disconnect();
+      if (!renamed) part.delete();
+    }
+  }
+
+  private static byte[] httpGetBytes(String urlStr, int maxBytes, AtomicBoolean stop, JobState job) throws IOException {
     if (!urlStr.startsWith("https://")) throw new IOException("HTTPS required");
     HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-    c.setConnectTimeout(15000);
-    c.setReadTimeout(30000);
+    c.setConnectTimeout(CONNECT_TIMEOUT_MS);
+    c.setReadTimeout(READ_TIMEOUT_MS);
     c.setInstanceFollowRedirects(true);
+    if (job != null) job.activeConn = c;
     try {
-      if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+      int code = c.getResponseCode();
+      if (code != 200) throw new HttpStatusException(code, "HTTP " + code);
+      if (job != null) job.touch();
       long len = c.getContentLengthLong();
       if (len > maxBytes) throw new IOException("file too large");
       try (InputStream in = new CappedInputStream(c.getInputStream(), maxBytes, stop)) {
-        return readAll(in, maxBytes);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int total = 0;
+        int n;
+        while ((n = in.read(buf)) > 0) {
+          total += n;
+          if (total > maxBytes) throw new IOException("file too large");
+          out.write(buf, 0, n);
+          if (job != null) {
+            job.done += n;
+            job.touch();
+          }
+        }
+        return out.toByteArray();
       }
     } finally {
+      if (job != null) job.activeConn = null;
       c.disconnect();
     }
   }

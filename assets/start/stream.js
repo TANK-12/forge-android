@@ -32,13 +32,13 @@
         option.value = computer.host; option.textContent = computer.name || computer.host;
         return option;
       }));
-      const computer = owners.find((item) => item.host === chosen)
-        || owners.find((item) => /halo/i.test(item.name || item.host)) || owners[0];
+      const computer = owners.find((item) => item.host === chosen) || owners[0];
       byId("stream-computer-label").hidden = owners.length < 2;
       if (!computer) {
         byId("play").classList.remove("stream-ready");
         byId("stream-setup-details").open = true;
-        byId("stream-status").textContent = "Sign in to Halo to bring your library here.";
+        byId("stream-pc-name").textContent = "Your PC";
+        byId("stream-status").textContent = "Connect your PC to bring your game library here.";
         return;
       }
       chosen = computer.host; select.value = chosen;
@@ -98,7 +98,7 @@
       if (current === sequence) {
         byId("play").classList.remove("stream-ready");
         byId("stream-setup-details").open = true;
-        byId("stream-status").textContent = error.message || "Could not reach Halo. Check Tailscale and try again.";
+        byId("stream-status").textContent = error.message || "Could not reach your PC. Check Forge Link and try again.";
       }
     }
   }

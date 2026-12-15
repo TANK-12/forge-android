@@ -83,19 +83,17 @@ import org.json.JSONObject;
  * it (shared/perf/device.json, Relay task 596). A page's fullscreen request
  * (a game) fills the screen with the system bars hidden; Back leaves it.
  *
- * Two ways to a computer (Relay task 666). Paired, the usual one: a released
- * Forge's phone link on the home network (Devices, Phones). The start page
- * takes its address, check code and pairing code (typed, pasted, from a
- * forge-phone://pair link the camera opens, or an address found on the
- * Wi-Fi); Link.java pins the computer's own certificate by the check code
- * and pairs. Several computers stay paired side by side (0.4, Relay task
- * 1292: a tablet with Heat, Mirror and the XPS), each with its own token in
- * the WebView's cookie store and its own pin in this app's private
- * settings; only that certificate is accepted for that address. The start
- * page lists each computer's apps (its /hub/api/apps, fetched here as
- * /hub.json?host=), and files shared to Forge from other apps go to the
- * computer picked there (its inbox, when its owner allows it). Owner: the architect's own laptop over Tailscale (.ts.net),
- * signed in with its password and authenticator code on the hub's page.
+ * Two ways to a computer (Relay tasks 666 & 2159). Paired, the usual one: a
+ * Forge computer's phone link on home Wi-Fi or over Forge Link (end-to-end
+ * encrypted P2P UDP, no Tailscale required). The start page takes its address,
+ * check code and pairing code (typed, pasted, from a forge-phone://pair link
+ * the camera opens, or an address found on Wi-Fi); Link.java pins the
+ * computer's own certificate by the check code and pairs, while exchanging
+ * Forge Link public keys for away-from-home connections. Several computers
+ * stay paired side by side, each with its own token in WebView's cookie store
+ * and its own pin in this app's private settings; only that certificate is
+ * accepted for that address. Optional legacy Tailscale (.ts.net) stays
+ * available if the user enables it.
  */
 public class Main extends Activity {
   static final String LOCAL = ".offline.forge";
@@ -608,7 +606,8 @@ public class Main extends Activity {
       JSONObject c = list.optJSONObject(i);
       String host = c == null ? "" : c.optString("host");
       if (host.isEmpty()) continue;
-      out.add(new Updates.Computer(host, c.optString("pin"), token(host), c.optString("name")));
+      out.add(new Updates.Computer(host, c.optString("pin"), token(host), c.optString("name"),
+          c.optString("link_peer"), c.optString("link_pub"), c.optString("link_rv"), linkEndpointsOf(c)));
     }
     return out;
   }
@@ -661,7 +660,8 @@ public class Main extends Activity {
     if (o == null || fetching) return;
     fetching = true;
     JSONObject c = "computer".equals(o.kind) ? computer(o.host) : null;
-    Updates.Computer pc = c == null ? null : new Updates.Computer(o.host, c.optString("pin"), token(o.host), c.optString("name"));
+    Updates.Computer pc = c == null ? null : new Updates.Computer(o.host, c.optString("pin"), token(o.host),
+        c.optString("name"), c.optString("link_peer"), c.optString("link_pub"), c.optString("link_rv"), linkEndpointsOf(c));
     String cookie = ownerCookie();
     answer("{\"update\":\"downloading\",\"done\":0,\"size\":" + o.size + "}");
     new Thread(() -> {
@@ -796,7 +796,7 @@ public class Main extends Activity {
     switchComputer(entry, "#relay");
   }
 
-  /** Switch the WebView to a saved computer (`halo` or `heat`), probing its LAN & Tailscale addresses. */
+  /** Switch the WebView to a saved computer, probing its LAN, Forge Link, and alternate addresses. */
   void switchComputer(JSONObject entry, final String targetHash) {
     if (entry == null) return;
     String curHost = entry.optString("host");
@@ -816,6 +816,7 @@ public class Main extends Activity {
     final String navHash = (targetHash == null || targetHash.isEmpty()) ? "#relay" : targetHash;
     new Thread(() -> {
       String live = Link.findPinned(candidates, pin);
+      if (live == null) live = ensureForgeLinkFor(entry, tok);
       final String chosen = live != null ? live : candidates.get(0);
       runOnUiThread(() -> {
         if (!chosen.equals(curHost) && !tok.isEmpty()) moveComputer(curHost, chosen, tok);
@@ -861,10 +862,8 @@ public class Main extends Activity {
         JSONObject item = allPcs.optJSONObject(i);
         if (item == null) continue;
         String ih = item.optString("host");
-        String nid = item.optString("node_id");
-        String shortLbl = "halo".equals(nid) ? "Halo"
-            : ("heat".equals(nid) ? "Laptop"
-            : (item.optString("name").isEmpty() ? ih : item.optString("name")));
+        String displayName = item.optString("name").trim();
+        String shortLbl = displayName.isEmpty() ? ih : displayName;
         boolean active = c != null && ih.equals(c.optString("host"));
         TextView btn = barButton(shortLbl, "Switch to " + shortLbl);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -1091,6 +1090,120 @@ public class Main extends Activity {
     });
   }
 
+  /** Exchange Forge Link public keys over an already-authenticated pinned hub connection. */
+  void pairForgeLinkAsync(String host, String pin, String tok, String deviceName) {
+    if (host == null || host.isEmpty() || pin == null || pin.isEmpty() || tok == null || tok.isEmpty()) return;
+    new Thread(() -> {
+      try {
+        ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(getApplicationContext());
+        Link.Reply boot = Link.get(host, pin, "/hub/api/bootstrap", tok);
+        String csrf = Link.field(boot.body, "csrf");
+        if (boot.status != 200 || csrf == null) return;
+        String payload = "{\"pubkey\":" + Link.quote(id.pubB64)
+            + ",\"name\":" + Link.quote(deviceName == null || deviceName.isEmpty() ? Build.MODEL : deviceName) + "}";
+        Link.Reply r = Link.request("POST", host, pin, "/hub/api/link/pair",
+            Link.COOKIE + "=" + tok, csrf, payload);
+        if (r.status != 200) return;
+        JSONObject resp = new JSONObject(r.body);
+        JSONObject comp = resp.optJSONObject("computer");
+        if (comp == null) return;
+        String lp = comp.optString("peer_id");
+        String lpub = comp.optString("pubkey");
+        String lrv = comp.optString("rendezvous", ForgeLink.DEFAULT_RENDEZVOUS);
+        String lname = comp.optString("name");
+        JSONArray llan = comp.optJSONArray("lan");
+        JSONArray lappPorts = comp.optJSONArray("app_ports");
+        if (lp.isEmpty() || lpub.isEmpty()) return;
+        runOnUiThread(() -> {
+          JSONObject existing = computer(host);
+          if (existing == null) return;
+          try {
+            existing.put("link_peer", lp).put("link_pub", lpub).put("link_rv", lrv);
+            if (llan != null && llan.length() > 0) existing.put("link_lan", llan);
+            if (lappPorts != null && lappPorts.length() > 0) existing.put("link_app_ports", lappPorts);
+            if (!lname.isEmpty() && existing.optString("name").isEmpty()) existing.put("name", lname);
+            putComputer(existing);
+          } catch (JSONException ignored) {
+            // keep existing pairing
+          }
+        });
+      } catch (Exception ignored) {
+        // older computer without /hub/api/link/pair still works over LAN
+      }
+    }, "forge-link-pair").start();
+  }
+
+  static List<String> linkEndpointsOf(JSONObject entry) {
+    List<String> eps = new ArrayList<>();
+    if (entry == null) return eps;
+    JSONArray arr = entry.optJSONArray("link_lan");
+    if (arr != null) {
+      for (int i = 0; i < arr.length(); i++) {
+        String ep = arr.optString(i).trim();
+        if (!ep.isEmpty() && !eps.contains(ep)) eps.add(ep);
+      }
+    }
+    String host = entry.optString("host", "").trim();
+    if (!host.isEmpty() && !host.startsWith("127.") && !host.endsWith(".ts.net") && !host.contains(":")) {
+      String fallback = host + ":49152";
+      if (!eps.contains(fallback)) eps.add(fallback);
+    }
+    return eps;
+  }
+
+  private final java.util.Set<String> autoPairedHosts = java.util.Collections.newSetFromMap(
+      new java.util.concurrent.ConcurrentHashMap<>());
+
+  static int[] linkAppPortsOf(JSONObject entry) {
+    if (entry == null) return new int[0];
+    JSONArray arr = entry.optJSONArray("link_app_ports");
+    if (arr == null || arr.length() == 0) return new int[0];
+    List<Integer> list = new ArrayList<>();
+    for (int i = 0; i < arr.length(); i++) {
+      int p = arr.optInt(i, 0);
+      if (p >= 1024 && p <= 65535 && p != Link.HUB_PORT && !list.contains(p)) list.add(p);
+    }
+    int[] out = new int[list.size()];
+    for (int i = 0; i < list.size(); i++) out[i] = list.get(i);
+    return out;
+  }
+
+  /** Bring up a Forge Link tunnel to a paired computer and return its deterministic loopback IP, or null. */
+  String ensureForgeLinkFor(JSONObject entry, String tok) {
+    if (entry == null) return null;
+    String lp = entry.optString("link_peer");
+    String lpub = entry.optString("link_pub");
+    if (lp.isEmpty() || lpub.isEmpty()) return null;
+    String lrv = entry.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS);
+    List<String> eps = linkEndpointsOf(entry);
+    int[] appPorts = linkAppPortsOf(entry);
+    try {
+      ForgeLink.PeerTunnel t = ForgeLink.activeTunnel(lp);
+      if (t == null) {
+        ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(getApplicationContext());
+        t = new ForgeLink.PeerTunnel(id, lp, lpub, lrv, eps, true);
+        t.connect(8000, false);
+        t.exposeTcpIfNeeded(Link.HUB_PORT);
+      }
+      for (int p : appPorts) {
+        try { t.exposeTcpIfNeeded(p); } catch (IOException ignored) { /* best effort */ }
+      }
+      try {
+        ForgeLinkService.startTunnel(this, lp, lpub, lrv, entry.optString("name", "Your PC"), eps, false, appPorts);
+      } catch (RuntimeException ignored) {
+        // Android 12+ may refuse background FGS start; in-process tunnel still works
+      }
+      if (tok != null && !tok.isEmpty()) {
+        CookieManager.getInstance().setCookie(Link.origin(t.loopbackIp),
+            Link.COOKIE + "=" + tok + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=15552000");
+        CookieManager.getInstance().flush();
+      }
+      return t.loopbackIp;
+    } catch (IOException ignored) {
+      return null;
+    }
+  }
+
   void pair(String host, String check, String code, String name) {
     new Thread(() -> {
       try {
@@ -1111,6 +1224,7 @@ public class Main extends Activity {
           // an empty form until a restart)
           JobsWidget.keepToken(this, p.host, p.token);
           JobsWidget.refreshSoon(this, true);
+          pairForgeLinkAsync(p.host, p.fingerprint, p.token, name);
           cm.setCookie(Link.origin(p.host), Link.COOKIE + "=" + p.token
               + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=15552000", stored -> {
                 cm.flush();
@@ -1209,6 +1323,17 @@ public class Main extends Activity {
               if (isLast) {
                 cm.flush();
                 JobsWidget.refreshSoon(this, true);
+                pairForgeLinkAsync(ol.host, ol.fingerprint, ol.token, Build.MODEL);
+                JSONArray allSaved = computers();
+                for (int pi = 0; pi < allSaved.length(); pi++) {
+                  JSONObject pe = allSaved.optJSONObject(pi);
+                  if (pe == null) continue;
+                  String ph = pe.optString("host");
+                  String pp = pe.optString("pin");
+                  if (!ph.isEmpty() && !ph.equals(ol.host) && !pp.isEmpty()) {
+                    pairForgeLinkAsync(ph, pp, ol.token, Build.MODEL);
+                  }
+                }
                 answer("{\"owner_login\":true,\"host\":" + Link.quote(ol.host) + "}");
                 web.loadUrl(returnToPlay ? "https://" + START + "/?play-host=" + Uri.encode(ol.host) + "#play" : Link.origin(ol.host) + "/#relay");
               }
@@ -1226,6 +1351,11 @@ public class Main extends Activity {
     final List<String> allHosts = new ArrayList<>();
     allHosts.add(host);
     if (existing != null) {
+      String lp = existing.optString("link_peer");
+      if (!lp.isEmpty()) {
+        ForgeLink.PeerTunnel t = ForgeLink.activeTunnel(lp);
+        if (t != null) t.close();
+      }
       String primary = existing.optString("host");
       if (!primary.isEmpty() && !allHosts.contains(primary)) allHosts.add(primary);
       JSONArray alts = existing.optJSONArray("alts");
@@ -1394,6 +1524,9 @@ public class Main extends Activity {
           entry.put("name", hub.optString("computer", entry.optString("name")));
           entry.put("may", hub.optJSONArray("may") == null ? new JSONArray() : hub.optJSONArray("may"));
           putComputer(entry);
+          if (entry.optString("link_peer").isEmpty() && autoPairedHosts.add(host)) {
+            pairForgeLinkAsync(host, pin, token, Build.MODEL);
+          }
         }
       } catch (JSONException e) {
         // an older Forge: no name, nothing extra allowed
@@ -1431,6 +1564,33 @@ public class Main extends Activity {
       if (foundAlt != null) {
         moveComputer(host, foundAlt, token);
         return foundAlt;
+      }
+    }
+    // Try Forge Link away-from-home tunnel before scanning local Wi-Fi.
+    String flHost = ensureForgeLinkFor(c, token);
+    if (flHost != null) {
+      String foundFl = Link.findPinned(java.util.Collections.singletonList(flHost), c.optString("pin"));
+      if (foundFl != null) {
+        if (!foundFl.equals(host)) {
+          // Preserve the original LAN address in alts so returning home still works directly.
+          try {
+            JSONArray savedAlts = c.optJSONArray("alts");
+            java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
+            if (!host.startsWith("127.42.")) merged.add(host);
+            for (int i = 0; savedAlts != null && i < savedAlts.length(); i++) {
+              String a = savedAlts.optString(i, "");
+              if (!a.isEmpty()) merged.add(a);
+            }
+            if (!merged.isEmpty()) {
+              c.put("alts", new JSONArray(merged));
+              putComputer(c);
+            }
+          } catch (JSONException ignored) {
+            // keep existing alts
+          }
+          moveComputer(host, foundFl, token);
+        }
+        return foundFl;
       }
     }
     byte[] b = Link.bytesOf(host);
@@ -1672,6 +1832,16 @@ public class Main extends Activity {
     public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
       Uri uri = request.getUrl();
       String path = uri.getPath() == null ? "" : uri.getPath();
+      // Lazily expose proxied Forge app ports (Mission Control, etc.) when browsing over Forge Link.
+      if (uri.getHost() != null && ForgeLink.isTunnelAddress(uri.getHost())) {
+        int uport = uri.getPort();
+        if (uport >= 1024 && uport <= 65535 && uport != Link.HUB_PORT) {
+          ForgeLink.PeerTunnel activeTun = ForgeLink.activeTunnelByLoopback(uri.getHost());
+          if (activeTun != null) {
+            try { activeTun.exposeTcpIfNeeded(uport); } catch (IOException ignored) { /* best effort */ }
+          }
+        }
+      }
       if ("/forge-download".equals(path) && uri.getHost() != null && uri.getHost().endsWith(LOCAL)) {
         if (request.isForMainFrame() && sameOfflinePage(view, uri)) pickOfflineExport(uri);
         return true;
@@ -1717,7 +1887,8 @@ public class Main extends Activity {
           String hash = to != null && to.matches("[a-z]{1,12}") ? "#" + to : "";
           JSONObject targetPc = computer(host);
           JSONArray targetAlts = targetPc != null ? targetPc.optJSONArray("alts") : null;
-          if (targetAlts != null && targetAlts.length() > 1) {
+          boolean hasForgeLink = targetPc != null && !targetPc.optString("link_peer").isEmpty();
+          if ((targetAlts != null && targetAlts.length() > 1) || hasForgeLink) {
             switchComputer(targetPc, hash);
           } else {
             view.loadUrl(Link.origin(host) + "/" + hash);

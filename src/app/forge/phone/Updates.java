@@ -171,15 +171,46 @@ final class Updates {
     }
   }
 
-  /** One paired computer to ask: its address, pinned certificate, sign-in and name. */
+  /** One paired computer to ask: its address, pinned certificate, sign-in, name, and optional Forge Link coordinates. */
   static final class Computer {
-    final String host, pin, token, name;
+    final String host, pin, token, name, linkPeer, linkPub, linkRv;
+    final List<String> linkEndpoints;
 
     Computer(String host, String pin, String token, String name) {
+      this(host, pin, token, name, "", "", "", null);
+    }
+
+    Computer(String host, String pin, String token, String name,
+        String linkPeer, String linkPub, String linkRv) {
+      this(host, pin, token, name, linkPeer, linkPub, linkRv, null);
+    }
+
+    Computer(String host, String pin, String token, String name,
+        String linkPeer, String linkPub, String linkRv, List<String> linkEndpoints) {
       this.host = host;
       this.pin = pin;
       this.token = token;
       this.name = name;
+      this.linkPeer = linkPeer == null ? "" : linkPeer;
+      this.linkPub = linkPub == null ? "" : linkPub;
+      this.linkRv = (linkRv == null || linkRv.isEmpty()) ? ForgeLink.DEFAULT_RENDEZVOUS : linkRv;
+      this.linkEndpoints = linkEndpoints == null ? java.util.Collections.emptyList() : linkEndpoints;
+    }
+  }
+
+  private static String ensureTunnelHost(Context c, Computer pc) {
+    if (pc.linkPeer.isEmpty() || pc.linkPub.isEmpty()) return null;
+    try {
+      ForgeLink.PeerTunnel t = ForgeLink.activeTunnel(pc.linkPeer);
+      if (t == null) {
+        ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(c);
+        t = new ForgeLink.PeerTunnel(id, pc.linkPeer, pc.linkPub, pc.linkRv, pc.linkEndpoints, true);
+        t.connect(8000, false);
+        t.exposeTcpIfNeeded(Link.HUB_PORT);
+      }
+      return t.loopbackIp;
+    } catch (IOException ignored) {
+      return null;
     }
   }
 
@@ -201,6 +232,19 @@ final class Updates {
         Link.Reply r = Link.get(pc.host, pc.pin, HUB_JSON, pc.token);
         found.add(offer(r.status, r.body, "computer", pc.host, where, said));
       } catch (Link.Failure f) {
+        String via = ensureTunnelHost(c, pc);
+        if (via != null) {
+          try {
+            Link.Reply r = Link.get(via, pc.pin, HUB_JSON, pc.token);
+            ForgeLink.PeerTunnel tun = ForgeLink.activeTunnel(pc.linkPeer);
+            boolean relayed = tun != null && "relay".equals(tun.currentPath());
+            String tag = relayed ? " (Forge Link relay)" : " (Forge Link)";
+            found.add(offer(r.status, r.body, "computer", pc.host, where + tag, said));
+            continue;
+          } catch (Link.Failure ignored) {
+            // fall through to unreachable note
+          }
+        }
         said.add(where + ": does not answer");
       }
     }
@@ -238,7 +282,13 @@ final class Updates {
         said.add(o.where + ": its " + o.name + " was refused before, so it is skipped");
         continue;
       }
-      if (best == null || o.code > best.code) best = o;
+      // Prefer direct LAN, direct Forge Link, or GitHub Releases over a rate-limited
+      // control-only relay when both offer the same version (large 75+ MB APKs).
+      boolean oRelayedBulk = o.where.contains("(Forge Link relay)") && o.size > 512 * 1024;
+      boolean bestRelayedBulk = best != null && best.where.contains("(Forge Link relay)") && best.size > 512 * 1024;
+      if (best == null || o.code > best.code || (o.code == best.code && bestRelayedBulk && !oRelayedBulk)) {
+        best = o;
+      }
     }
     return best;
   }
@@ -308,7 +358,21 @@ final class Updates {
     try {
       if ("computer".equals(o.kind)) {
         if (pc == null) throw new Stop("That computer is no longer paired.");
-        h = Link.open(Link.origin(pc.host) + HUB_APK, pc.pin);
+        String fetchHost = pc.host;
+        if (o.where.contains("(Forge Link") || pc.host.startsWith("127.42.")) {
+          String via = ensureTunnelHost(c, pc);
+          if (via != null) fetchHost = via;
+        }
+        try {
+          h = Link.open(Link.origin(fetchHost) + HUB_APK, pc.pin);
+        } catch (IOException firstErr) {
+          String via = ensureTunnelHost(c, pc);
+          if (via != null && !via.equals(fetchHost)) {
+            h = Link.open(Link.origin(via) + HUB_APK, pc.pin);
+          } else {
+            throw firstErr;
+          }
+        }
         h.setRequestProperty("Cookie", Link.COOKIE + "=" + pc.token);
       } else if ("owner".equals(o.kind)) {
         h = web("https://" + o.host + ":" + Link.HUB_PORT + HUB_APK, false);

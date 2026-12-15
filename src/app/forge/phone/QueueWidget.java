@@ -214,7 +214,7 @@ public final class QueueWidget extends AppWidgetProvider {
     String[] lines = new String[rows.length];
     int idx = 0;
 
-    // Show blocked items first (need Emerson), then queued/deferred items in queue order.
+    // Show blocked items first (need user action), then queued/deferred items in queue order.
     JSONArray blocked = r.optJSONArray("blocked");
     if (blocked != null) {
       for (int i = 0; i < blocked.length() && idx < maxRows; i++) {

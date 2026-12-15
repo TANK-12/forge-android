@@ -1,31 +1,244 @@
-.stream-home{display:flex;align-items:center;gap:18px;padding:24px 28px;border:1px solid #73dbb34d;border-radius:24px;background:linear-gradient(115deg,#16382fdd,#12202cdd);text-decoration:none;color:#effff7}.stream-home strong{display:block;font-size:23px}.stream-home small{display:block;color:#b1cbc3;margin-top:4px}.stream-home>b{margin-left:auto;white-space:nowrap}.stream-mark{font-size:38px;color:#98edc9}
-#play{max-width:1200px;margin:auto}.stream-top{display:flex;justify-content:space-between;align-items:center;margin:4px 0 24px}.stream-top a{color:inherit;text-decoration:none}.stream-private{border:1px solid #81d6b341;color:#b3dfcc;border-radius:99px;padding:7px 12px;font-size:12px}.stream-private:before{content:'●';color:#89deb5;margin-right:8px}
-.stream-hero{position:relative;overflow:hidden;min-height:290px;padding:36px 40px;border-radius:28px;background:radial-gradient(ellipse at 85% 40%,#337a6266,transparent 55%),linear-gradient(125deg,#1c3437,#122022 70%);border:1px solid #a1cdb521;margin-bottom:30px}.stream-hero h1{font-size:clamp(42px,5.8vw,70px);line-height:1.03;letter-spacing:-2.5px;margin:16px 0 18px}.stream-hero em{font-style:normal;color:#98dfbf}.stream-hero>p:last-of-type{color:#bbcdc8;line-height:1.65;margin:0}.stream-orbit{position:absolute;right:9%;top:21%;width:200px;height:200px;display:grid;place-items:center;transform:rotate(-18deg)}.stream-ring{position:absolute;inset:0;border:1px solid #90ddbb66;border-radius:50%;box-shadow:0 0 0 24px #90ddbb09,0 0 0 55px #90ddbb06}.stream-orbit>span{font-size:92px;font-weight:300;color:#bcf2d4;font-family:serif;text-shadow:0 0 45px #7ae3b366}.stream-orbit i{position:absolute;width:14px;height:14px;background:#b5efd2;border-radius:50%;top:28px;right:16px;box-shadow:0 0 25px #c2ffe2}
-.stream-layout{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:28px;align-items:start}.stream-library .eyebrow{margin:0 0 5px}.stream-library h2{margin:0}.stream-games{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.stream-game{display:flex;flex-direction:column;border:1px solid #b5d1c526;border-radius:20px;padding:0 20px 20px;min-height:210px;text-decoration:none;color:inherit;overflow:hidden;background:linear-gradient(140deg,#223d48,#14242e)}.stream-game-art{height:130px;display:grid;place-items:center;font-size:64px;color:#b1e1ef;text-shadow:0 0 35px #7fb5e2}.stream-tone-1{background:linear-gradient(145deg,#4b4133,#27251f)}.stream-tone-1 .stream-game-art{color:#ead5a3}.stream-tone-2{background:linear-gradient(140deg,#383450,#212332)}.stream-tone-2 .stream-game-art{color:#d6c7ff}.stream-tone-3{background:linear-gradient(140deg,#264d44,#182f2a)}.stream-game strong{font-size:18px;overflow-wrap:anywhere}.stream-game small{font-size:12px;color:#c2d5cc;margin-top:9px}.stream-game[href]:hover{border-color:#9be4c0;transform:translateY(-2px)}.stream-game:focus-visible{outline:3px solid #9be4c0;outline-offset:4px}.stream-empty{border:1px dashed #a0cbb544;border-radius:24px;padding:48px 20px;text-align:center;color:#a5bdb3}.stream-empty>span{font-size:42px;color:#9bd5b9}.stream-empty h3{color:#e4f3eb;margin-bottom:8px}.stream-setup{padding:26px!important}.stream-setup h2{font-size:25px;line-height:1.2}.stream-setup ol{padding-left:22px;margin:25px 0}.stream-setup li{padding-left:5px;margin-bottom:24px}.stream-setup li::marker{color:#a0dfbe}.stream-setup li p,.stream-setup details p{font-size:13px;line-height:1.65;color:#b6c7c0;margin:7px 0 11px}.stream-setup li>a:not(.button){color:#b0e9ca;font-size:13px}.stream-setup .button{display:inline-flex;margin-top:8px}.stream-setup summary{cursor:pointer;color:#ccded5;font-size:14px}.stream-setup details{border-top:1px solid #a4c5b726;padding-top:18px}.stream-setup [hidden],#play [hidden]{display:none!important}
-@media(max-width:1050px){.stream-layout{grid-template-columns:minmax(0,1fr) 270px}.stream-hero{padding:30px}.stream-orbit{right:8%;width:160px;height:160px;top:25%}}
-@media(max-width:750px){.stream-layout{grid-template-columns:1fr}.stream-hero{min-height:280px;padding:26px 24px}.stream-hero h1{font-size:49px}.stream-orbit{right:-55px;top:48px;opacity:.3;width:160px;height:160px}.stream-hero>p{position:relative;z-index:1}.stream-home{padding:20px;gap:12px}.stream-home strong{font-size:21px}.stream-home small{font-size:12px}.stream-home>b{font-size:14px}.stream-game{padding:0 15px 18px;min-height:190px}.stream-game-art{height:108px}.stream-game strong{font-size:16px}.stream-private{font-size:11px}}
+/* Remote Play / Stream shelf — unified on shared/forge_android_theme.css */
+.stream-home {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1.5px solid var(--ft-accent-border);
+  border-radius: var(--radius-card);
+  background:
+    radial-gradient(120% 100% at 92% 0%, color-mix(in srgb, var(--ft-accent) 18%, transparent), transparent 62%),
+    var(--ft-panel);
+  text-decoration: none;
+  color: var(--ft-text);
+  transition: border-color 0.14s, box-shadow 0.14s, transform 0.14s;
+}
+.stream-home:hover {
+  border-color: var(--ft-accent);
+  box-shadow: var(--ft-accent-ring);
+}
+.stream-home:active { transform: scale(0.985); }
+.stream-home strong { display: block; font-size: 19px; font-weight: 700; color: var(--ft-text); }
+.stream-home small { display: block; color: var(--ft-muted); margin-top: 2px; font-size: 13.5px; }
+.stream-home > b {
+  margin-left: auto;
+  white-space: nowrap;
+  padding: 8px 16px;
+  border-radius: var(--ft-r-pill);
+  background: var(--ft-accent-2);
+  color: var(--ft-on-accent);
+  font-size: 14px;
+  font-weight: 700;
+  flex: none;
+}
+.stream-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--ft-accent-soft);
+  border: 1px solid var(--ft-accent-border);
+  font-size: 24px;
+  color: var(--ft-accent);
+  flex: none;
+}
 
-/* Keep the shelf quieter than the animated home, with room above the dock. */
-#play{padding-bottom:max(24px,env(safe-area-inset-bottom))}body:has(#play:not([hidden])) .wallpaper-backdrop{opacity:.4}body:has(#play:not([hidden])) #particles{opacity:.25}
-.stream-setup h2{font-size:22px}.stream-setup ol{margin:20px 0}.stream-setup li{margin-bottom:18px}.stream-setup li b{font-size:15px}.stream-setup li p{font-size:12px}.stream-game{position:relative;justify-content:flex-end;min-height:232px}.stream-game-art{height:126px}.stream-game strong{min-height:2.6em;line-height:1.3}.stream-game small{margin-top:5px}.stream-game-art img{width:100%;height:100%;object-fit:cover;object-position:center 28%}.stream-has-cover .stream-game-art{position:absolute;inset:0;height:100%;z-index:0}.stream-has-cover:after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#080e18 0%,#080e18d9 24%,#080e1810 75%);pointer-events:none}.stream-has-cover strong,.stream-has-cover small{position:relative;z-index:1}.stream-has-cover strong{text-shadow:0 1px 6px #000}
-@media(max-width:750px){.stream-game{min-height:202px}.stream-game-art{height:92px}.stream-game strong{font-size:15px}.stream-setup{margin-bottom:20px}.stream-hero h1{font-size:45px}.stream-status{font-size:14px}}
-/* Give the game library the full reading width on smaller tablets. */
-@media(min-width:751px) and (max-width:1050px){.stream-layout{grid-template-columns:1fr}.stream-setup ol{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin-bottom:10px}.stream-setup li{margin-bottom:10px}.stream-setup h2 br{display:none}.stream-setup h2 br:after{content:' '}}
-.stream-game small{font-size:14px}.stream-game:not([href]){opacity:.8}.stream-game:not([href]) small{color:#c1ceca}
-.stream-game-art svg{width:70px;height:70px;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 18px #8dd8dc44)}
+#play { max-width: 1200px; margin: 0 auto; padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+.stream-top { display: flex; justify-content: space-between; align-items: center; margin: 0 0 14px; }
+.stream-top a {
+  color: var(--ft-text);
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 14px;
+  border-radius: var(--ft-r-btn);
+  background: var(--ft-panel-2);
+  border: 1px solid var(--ft-border);
+  font-weight: 600;
+  font-size: 14px;
+}
+.stream-top a:hover { border-color: var(--ft-accent); }
+.stream-private {
+  border: 1px solid var(--ft-border);
+  background: var(--ft-panel-2);
+  color: var(--ft-muted);
+  border-radius: var(--ft-r-pill);
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.stream-private::before { content: "●"; color: var(--ft-good); margin-right: 7px; }
 
-/* Keep playable games above the fold after the one-time setup. */
-body:has(#play:not([hidden])) #particles{visibility:hidden}
-.stream-top a{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;margin-left:-10px}
-.stream-setup>details{border:0;padding:0}.stream-setup>details>summary{font-size:16px;font-weight:600;min-height:44px;display:list-item;align-content:center}.stream-setup>details[open]>.eyebrow{margin-top:20px}
-.stream-ready .stream-hero{min-height:0;padding:24px 32px;margin-bottom:24px}.stream-ready .stream-hero h1{font-size:42px;letter-spacing:-1.3px;margin:10px 0 12px}.stream-ready .stream-hero h1 br{display:none}.stream-ready .stream-hero h1 em{margin-left:12px}.stream-ready .stream-hero>p:last-of-type{font-size:14px}.stream-ready .stream-orbit{width:130px;height:130px;top:16%;right:8%}.stream-ready .stream-orbit>span{font-size:64px}.stream-ready .stream-layout{grid-template-columns:1fr;gap:20px}.stream-ready .stream-games{grid-template-columns:repeat(3,minmax(0,1fr))}.stream-ready .stream-setup{padding:12px 22px!important}.stream-ready .stream-game{min-height:250px}.stream-ready .stream-game strong{min-height:0}
-@media(max-width:750px){.stream-hero{min-height:0;padding:20px 24px}.stream-hero h1{font-size:36px;margin:12px 0}.stream-hero>p:last-of-type{font-size:14px}.stream-ready .stream-hero{padding:18px 24px}.stream-ready .stream-hero h1{font-size:32px;line-height:1.1}.stream-ready .stream-hero h1 br{display:block}.stream-ready .stream-hero h1 em{margin-left:0}.stream-ready .stream-hero>p:last-of-type{display:none}.stream-ready .stream-games{grid-template-columns:repeat(2,minmax(0,1fr))}.stream-ready .stream-game{min-height:210px}.stream-ready .stream-orbit{right:-30px;top:12px;opacity:.25}.stream-top{margin-bottom:12px}.stream-ready .stream-setup{margin-bottom:20px}}
-@media(max-height:500px) and (orientation:landscape){.stream-hero{display:none}.stream-top{margin:0 0 8px}.stream-top a{min-height:44px}.stream-ready .stream-game{min-height:190px}.stream-ready .stream-games{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.stream-hero {
+  position: relative;
+  overflow: hidden;
+  min-height: 196px;
+  padding: 24px 28px;
+  border-radius: var(--radius-card);
+  background:
+    radial-gradient(ellipse at 86% 32%, color-mix(in srgb, var(--ft-accent) 22%, transparent), transparent 58%),
+    var(--ft-panel);
+  border: 1px solid var(--ft-border);
+  margin-bottom: 18px;
+}
+.stream-hero .eyebrow { color: var(--ft-accent); }
+.stream-hero h1 { font-size: clamp(30px, 5.2vw, 52px); line-height: 1.06; letter-spacing: -0.03em; margin: 10px 0 10px; }
+.stream-hero em { font-style: normal; color: var(--ft-accent); }
+.stream-hero > p:last-of-type { color: var(--ft-muted); line-height: 1.5; margin: 0; font-size: 14.5px; }
 
-@media(max-width:1050px){.stream-ready .stream-orbit{display:none}}
-@media(max-height:500px) and (orientation:landscape){.stream-ready .stream-game{min-height:120px;padding:10px 16px}.stream-ready .stream-game-art{height:45px}.stream-ready .stream-game-art svg{width:40px;height:40px}.stream-ready .stream-game strong{font-size:15px}.stream-ready .stream-game small{font-size:12px}.stream-ready .section-head{margin-bottom:0}.stream-ready #stream-status{margin:4px 0 10px}}
+.stream-orbit {
+  position: absolute;
+  right: 7%;
+  top: 16%;
+  width: 150px;
+  height: 150px;
+  display: grid;
+  place-items: center;
+  transform: rotate(-16deg);
+}
+.stream-ring {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--ft-accent-border);
+  border-radius: 50%;
+  box-shadow: 0 0 0 18px color-mix(in srgb, var(--ft-accent) 6%, transparent);
+}
+.stream-orbit > span { font-size: 68px; font-weight: 300; color: var(--ft-accent); font-family: serif; opacity: 0.9; }
+.stream-orbit i {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  background: var(--ft-accent);
+  border-radius: 50%;
+  top: 22px;
+  right: 12px;
+  box-shadow: 0 0 18px var(--ft-accent);
+}
 
-/* Match the real multi-computer Android control to the shelf surfaces. */
-#stream-computer-label{display:block;margin:0 0 12px;font-size:14px;color:#c3d7ce}
-#stream-computer{display:block;width:100%;min-height:44px;margin-top:7px;padding:10px 14px;border:1px solid #a0cbb544;border-radius:12px;background:#101724;color:#e4f3eb;font:inherit;color-scheme:dark}
-.stream-ready .stream-hero>p:last-of-type{display:none}
+.stream-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 18px; align-items: start; }
+.stream-library .eyebrow { margin: 0 0 4px; color: var(--ft-accent); }
+.stream-library h2 { margin: 0; }
+.stream-games { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+
+.stream-game {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border: 2px solid var(--ft-border);
+  border-radius: var(--ft-r-tile);
+  padding: 0 14px 14px;
+  min-height: 204px;
+  text-decoration: none;
+  color: var(--ft-text);
+  overflow: hidden;
+  background: var(--ft-panel-2);
+  transition: border-color 0.14s, transform 0.14s, box-shadow 0.14s;
+}
+.stream-game-art {
+  height: 112px;
+  display: grid;
+  place-items: center;
+  font-size: 52px;
+  color: var(--ft-accent);
+}
+.stream-game-art img { width: 100%; height: 100%; object-fit: cover; object-position: center 28%; }
+.stream-game-art svg { width: 58px; height: 58px; fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+.stream-tone-1 { background: linear-gradient(145deg, #27202c, #171a21); }
+.stream-tone-2 { background: linear-gradient(145deg, #202436, #171a21); }
+.stream-tone-3 { background: linear-gradient(145deg, #2b1e2a, #171a21); }
+.stream-game strong { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; line-height: 1.25; }
+.stream-game small { font-size: 13px; color: var(--ft-muted); margin-top: 4px; }
+.stream-game[href]:hover { border-color: var(--ft-accent); box-shadow: var(--ft-accent-ring); transform: translateY(-2px); }
+.stream-game:focus-visible { outline: 2px solid var(--ft-accent); outline-offset: 2px; }
+.stream-game:not([href]) { opacity: 0.72; }
+
+.stream-has-cover .stream-game-art { position: absolute; inset: 0; height: 100%; z-index: 0; }
+.stream-has-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, rgba(10, 12, 18, 0.88) 0%, rgba(10, 12, 18, 0.42) 45%, transparent 100%);
+  pointer-events: none;
+}
+.stream-has-cover strong, .stream-has-cover small { position: relative; z-index: 1; }
+.stream-has-cover strong { text-shadow: 0 1px 4px rgba(0, 0, 0, 0.78); }
+
+.stream-empty {
+  border: 1px dashed var(--ft-border-strong);
+  border-radius: var(--radius-card);
+  padding: 36px 20px;
+  text-align: center;
+  background: var(--ft-panel);
+  color: var(--ft-muted);
+}
+.stream-empty > span { font-size: 36px; color: var(--ft-accent); }
+.stream-empty h3 { color: var(--ft-text); margin: 8px 0 6px; }
+
+.stream-setup { padding: 18px !important; }
+.stream-setup h2 { font-size: 20px; line-height: 1.25; }
+.stream-setup ol { padding-left: 20px; margin: 16px 0; }
+.stream-setup li { padding-left: 4px; margin-bottom: 16px; }
+.stream-setup li::marker { color: var(--ft-accent); font-weight: 700; }
+.stream-setup li b { font-size: 14.5px; color: var(--ft-text); }
+.stream-setup li p, .stream-setup details p { font-size: 13px; line-height: 1.5; color: var(--ft-muted); margin: 5px 0 8px; }
+.stream-setup li > a:not(.button) { color: var(--ft-accent); font-size: 13.5px; font-weight: 600; text-decoration: none; }
+.stream-setup .button { display: inline-flex; margin-top: 6px; }
+.stream-setup summary { cursor: pointer; color: var(--ft-text); font-size: 15px; font-weight: 700; min-height: 40px; }
+.stream-setup details { border-top: 1px solid var(--ft-border); padding-top: 14px; }
+.stream-setup > details { border: 0; padding: 0; }
+.stream-setup > details[open] > .eyebrow { margin-top: 14px; }
+.stream-setup [hidden], #play [hidden] { display: none !important; }
+
+#stream-computer-label { display: block; margin: 0 0 12px; font-size: 13.5px; color: var(--ft-muted); }
+#stream-computer {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 6px;
+  padding: 9px 38px 9px 14px;
+  border: 1px solid var(--ft-border);
+  border-radius: var(--ft-r-pill);
+  background-color: var(--ft-panel-2);
+  color: var(--ft-text);
+  font: inherit;
+  font-weight: 600;
+  color-scheme: dark;
+}
+
+.stream-ready .stream-hero { min-height: 0; padding: 20px 24px; margin-bottom: 16px; }
+.stream-ready .stream-hero h1 { font-size: 34px; margin: 8px 0 6px; }
+.stream-ready .stream-hero h1 br { display: none; }
+.stream-ready .stream-hero h1 em { margin-left: 10px; }
+.stream-ready .stream-hero > p:last-of-type { display: none; }
+.stream-ready .stream-orbit { width: 110px; height: 110px; top: 14%; right: 6%; }
+.stream-ready .stream-orbit > span { font-size: 52px; }
+.stream-ready .stream-layout { grid-template-columns: 1fr; gap: 16px; }
+.stream-ready .stream-games { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.stream-ready .stream-setup { padding: 14px 18px !important; }
+.stream-ready .stream-game { min-height: 224px; }
+
+body:has(#play:not([hidden])) #particles { visibility: hidden; }
+
+@media (max-width: 1050px) {
+  .stream-layout { grid-template-columns: 1fr; }
+  .stream-ready .stream-orbit { display: none; }
+}
+@media (max-width: 750px) {
+  .stream-hero { min-height: 0; padding: 18px 20px; }
+  .stream-hero h1 { font-size: 32px; }
+  .stream-orbit { right: -40px; top: 24px; opacity: 0.24; width: 130px; height: 130px; }
+  .stream-home { padding: 14px 16px; gap: 12px; }
+  .stream-home strong { font-size: 17px; }
+  .stream-home small { font-size: 12.5px; }
+  .stream-ready .stream-games { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stream-game { min-height: 188px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  .stream-hero { display: none; }
+  .stream-top { margin: 0 0 8px; }
+  .stream-ready .stream-game { min-height: 136px; padding: 10px 14px; }
+  .stream-ready .stream-games { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

@@ -25,14 +25,14 @@
   ];
 
   const PALETTE_SWATCHES = [
+    { label: "Rose", bg: "#171a21", accent: "#e6a3c8", text: "#e7e9ee" },
     { label: "Mint", bg: "#121826", accent: "#7cc8a4", text: "#eef1f8" },
     { label: "Ember", bg: "#1a1315", accent: "#f28c6b", text: "#f9ece8" },
     { label: "Cobalt", bg: "#101729", accent: "#6ea8fe", text: "#ebf1ff" },
     { label: "Violet", bg: "#161226", accent: "#a78bfa", text: "#f1ecff" },
     { label: "Amber", bg: "#1b1710", accent: "#f0b45b", text: "#fbf3e4" },
-    { label: "Rose", bg: "#1e121a", accent: "#f472b6", text: "#fdf0f7" },
     { label: "Slate", bg: "#141820", accent: "#94a3b8", text: "#f1f5f9" },
-    { label: "OLED", bg: "#000000", accent: "#7cc8a4", text: "#ffffff" },
+    { label: "OLED", bg: "#000000", accent: "#59d499", text: "#ffffff" },
   ];
 
   const HOME_SECTION_LABELS = [
@@ -56,11 +56,11 @@
     show_header: true,
     show_controls: true,
     theme_mode: "auto",
-    bg_color: "#131826",
-    accent_color: "#7cc8a4",
-    text_color: "#eef1f8",
+    bg_color: "#171a21",
+    accent_color: "#e6a3c8",
+    text_color: "#e7e9ee",
     opacity: 92,
-    radius_dp: 20,
+    radius_dp: 16,
     text_scale: "normal",
     shortcuts: ["music", "youtube", "media", "visualiser"],
     note_title: "Today",
@@ -155,15 +155,26 @@
     cl.toggle("surface-solid", surf === "solid" || (surf === "auto" && effectiveLite && !lowBatteryUnplugged));
     cl.toggle("surface-glass", surf === "glass");
 
-    // Accent / background custom overrides
+    // Accent / background custom overrides (updates unified --ft-* theme tokens too)
     if (/^#[0-9a-f]{6}$/i.test(cfg.accent_override || "")) {
+      const onCustom = typeof light === "function"
+        ? (light(cfg.accent_override) ? "#1a0d16" : "#ffffff")
+        : "#1a0d16";
       root.style.setProperty("--live", cfg.accent_override);
-      if (typeof light === "function") {
-        root.style.setProperty("--on-live", light(cfg.accent_override) ? "#0b0d12" : "#ffffff");
-      }
+      root.style.setProperty("--on-live", onCustom);
+      root.style.setProperty("--ft-accent", cfg.accent_override);
+      root.style.setProperty("--ft-accent-2", cfg.accent_override);
+      root.style.setProperty("--ft-on-accent", onCustom);
+    } else {
+      root.style.removeProperty("--ft-accent");
+      root.style.removeProperty("--ft-accent-2");
+      root.style.removeProperty("--ft-on-accent");
     }
     if (/^#[0-9a-f]{6}$/i.test(cfg.bg_override || "") && surf !== "oled") {
       root.style.setProperty("--bg", cfg.bg_override);
+      root.style.setProperty("--ft-bg", cfg.bg_override);
+    } else {
+      root.style.removeProperty("--ft-bg");
     }
 
     // Scale or pause background particles based on battery, visibility & hardware
@@ -235,8 +246,44 @@
       homeGlance.textContent = reasonLine;
     }
 
+    // Keep #device-now and #device-facts consistent with live Android hardware
+    if (hw.memory_gb || hw.cores || hw.battery !== undefined) {
+      const devNow = $("device-now");
+      const devFacts = $("device-facts");
+      if (devNow) devNow.textContent = `${formWord} · ${modeWord} mode · ${batWord}${hw.thermal_word ? " · " + hw.thermal_word : ""}`;
+      if (devFacts) devFacts.textContent = `${hw.memory_gb || "—"} GB RAM · ${cpu.cores || hw.cores || "—"} cores · GLES ${gpu.gles || "3.0"}${scr.max_refresh_hz ? " · " + scr.max_refresh_hz + " Hz" : ""}`;
+    }
+
+    // Add a clean pink Settings header matching Apps & Studio
+    const aboutSec = $("about");
+    if (aboutSec && !$("settings-page-head")) {
+      const head = document.createElement("div");
+      head.id = "settings-page-head";
+      head.className = "page-heading";
+      head.dataset.pane = "settings";
+      head.hidden = aboutSec.hidden;
+      const eb = document.createElement("p");
+      eb.className = "eyebrow";
+      eb.textContent = "Updates, device & preferences";
+      const h1 = document.createElement("h1");
+      h1.textContent = "Settings";
+      head.append(eb, h1);
+      aboutSec.parentNode.insertBefore(head, aboutSec);
+    }
+
     const grid = $("hw-specs-grid");
     if (!grid) return;
+    if (grid.parentElement && grid.parentElement.id === "device") {
+      const det = document.createElement("details");
+      det.className = "hw-details";
+      det.open = window.innerWidth >= 820;
+      const sum = document.createElement("summary");
+      sum.textContent = "Device & performance details";
+      grid.parentElement.insertBefore(det, grid);
+      det.append(sum, grid);
+      const existingReasons = $("hw-adaptive-reasons");
+      if (existingReasons) det.append(existingReasons);
+    }
     const specs = [
       ["Form & panes", `${formWord} (${ad.panes || (window.innerWidth >= 820 ? 2 : 1)}-pane)`],
       ["Screen", scr.width_dp ? `${scr.width_dp}×${scr.height_dp} dp · ${scr.density_dpi} dpi · ${scr.max_refresh_hz || 60} Hz` : `${window.innerWidth}×${window.innerHeight} px`],
@@ -286,6 +333,14 @@
     if (nextEl) {
       nextEl.textContent = nu && nu.title ? `Next up: ${nu.title}${nu.sub ? " · " + nu.sub : ""}` : "";
       nextEl.hidden = !(nu && nu.title);
+    }
+    const playBtn = document.querySelector('[data-home-mkey="play"]');
+    if (playBtn) {
+      playBtn.textContent = m.playing ? "⏸ Pause" : "▶ Play";
+    }
+    const pauseBtn = document.querySelector('[data-home-mkey="pause"]');
+    if (pauseBtn) {
+      pauseBtn.hidden = Boolean(m.playing);
     }
   }
 
@@ -374,12 +429,14 @@
     const stage = $("studio-preview-box");
     if (!stage) return;
     const d = currentDesign;
-    const theme = window.FORGE_THEME || {};
+    const cfg = studioData.app_custom || {};
+    const autoBg = /^#[0-9a-f]{6}$/i.test(cfg.bg_override || "") ? cfg.bg_override : "#171a21";
+    const autoAccent = /^#[0-9a-f]{6}$/i.test(cfg.accent_override || "") ? cfg.accent_override : "#e6a3c8";
     const bgHex = d.theme_mode === "oled" ? "#000000"
       : d.theme_mode === "custom" ? d.bg_color
-      : (theme.panel || "#131826");
-    const accentHex = d.theme_mode === "auto" ? (theme.accent || "#7cc8a4") : d.accent_color;
-    const textHex = d.theme_mode === "auto" ? (theme.text || "#eef1f8") : d.text_color;
+      : autoBg;
+    const accentHex = d.theme_mode === "auto" ? autoAccent : d.accent_color;
+    const textHex = d.theme_mode === "auto" ? "#e7e9ee" : d.text_color;
     const scale = d.text_scale === "compact" ? 0.88 : d.text_scale === "large" ? 1.16 : 1;
 
     const card = document.createElement("div");
@@ -921,8 +978,23 @@
       });
     });
 
-    // App category filter bar
+    // App category filter bar (with live counts like Wallpapers Simple mode)
     const catBar = $("app-cat-bar");
+    function updateCategoryCounts() {
+      if (!catBar || typeof localApps === "undefined" || !Array.isArray(localApps) || !localApps.length) return;
+      catBar.querySelectorAll(".cat-chip[data-cat]").forEach((btn) => {
+        const cat = btn.dataset.cat;
+        const count = cat === "all"
+          ? localApps.length
+          : localApps.filter((a) => (APP_CATEGORIES[cat] || []).includes(a.name)).length;
+        let b = btn.querySelector("b");
+        if (!b) {
+          b = document.createElement("b");
+          btn.append(" ", b);
+        }
+        b.textContent = String(count);
+      });
+    }
     if (catBar) {
       catBar.addEventListener("click", (e) => {
         const b = e.target.closest("[data-cat]");
@@ -931,15 +1003,31 @@
         catBar.querySelectorAll(".cat-chip").forEach((c) => c.classList.toggle("on", c === b));
         if (typeof renderApps === "function") renderApps();
       });
+      setTimeout(updateCategoryCounts, 300);
     }
 
-    window.addEventListener("hashchange", applyHomeSectionOrder);
+    window.addEventListener("hashchange", () => {
+      applyHomeSectionOrder();
+      updateCategoryCounts();
+    });
     document.addEventListener("visibilitychange", applyCustomAndHardware);
   }
 
   // Expose filter helper for start.js's renderApps()
   window.ForgeStudio = {
     matchesCategory(appName) {
+      const catBar = $("app-cat-bar");
+      if (catBar && typeof localApps !== "undefined" && Array.isArray(localApps) && localApps.length && !catBar.querySelector("b")) {
+        catBar.querySelectorAll(".cat-chip[data-cat]").forEach((btn) => {
+          const cat = btn.dataset.cat;
+          const count = cat === "all"
+            ? localApps.length
+            : localApps.filter((a) => (APP_CATEGORIES[cat] || []).includes(a.name)).length;
+          const b = document.createElement("b");
+          b.textContent = String(count);
+          btn.append(" ", b);
+        });
+      }
       if (activeAppCategory === "all") return true;
       return (APP_CATEGORIES[activeAppCategory] || []).includes(appName);
     },

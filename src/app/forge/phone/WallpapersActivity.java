@@ -213,7 +213,7 @@ public final class WallpapersActivity extends Activity {
             .put("os", "android")
             .put("session", "android")
             .put("desktop_offered", false)
-            .put("version", "0.27")
+            .put("version", "0.28")
             .toString());
       }
       if ("/api/wallpapers".equals(path)) {
@@ -459,7 +459,7 @@ public final class WallpapersActivity extends Activity {
     @JavascriptInterface public String uploadBase64(String fileName, String b64) {
       long maxB64 = (WallpapersStore.MAX_IMAGE_BYTES * 4L / 3L) + 64L;
       if (b64 == null || b64.isEmpty() || b64.length() > maxB64) {
-        return "{\"ok\":false,\"detail\":\"picture is over 20 MB\"}";
+        return "{\"ok\":false,\"detail\":\"picture is over 100 MB\"}";
       }
       try {
         byte[] data = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);

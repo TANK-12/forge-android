@@ -34,9 +34,9 @@
       <a class="offer" id="offer" href="#settings" hidden><span id="offer-line"></span><b>Update</b></a>
     </header>
 
-    <a class="stream-home span-all" href="#play" aria-label="Play on Halo">
+    <a class="stream-home span-all" href="#play" aria-label="Remote play">
       <span class="stream-mark" aria-hidden="true">✦</span>
-      <span><strong>Play on Halo</strong><small>Your PC games. Wherever you are.</small></span><b aria-hidden="true">Play ↗</b>
+      <span><strong id="home-play-title">Remote play</strong><small>Your PC games over Forge Link. Wherever you are.</small></span><b aria-hidden="true">Play ↗</b>
     </a>
 
     <section class="card media-home-card" id="home-media-card" data-home-sec="media">
@@ -73,11 +73,11 @@
     </section>
 
     <section class="card owner-quick span-all" id="quick-login-home" data-home-sec="relay">
-      <h2>Relay &amp; Forge on Halo or Laptop</h2>
-      <p class="note" id="quick-home-note">Sign in once to see running jobs, control Relay, chat, and open Forge apps from Wi-Fi or away.</p>
+      <h2>Connect to your computers</h2>
+      <p class="note" id="quick-home-note">Sign in once to see running jobs, control Relay, chat, and open Forge apps at home or away over Forge Link.</p>
       <div id="quick-computers" class="row" hidden></div>
       <form id="quick-login-form" autocomplete="on">
-        <label>Computer address (Wi-Fi or Tailscale) <input id="quick-host" placeholder="192.168.1.20 or 100.64.0.10" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
+        <label>Computer address (Wi-Fi or Forge Link) <input id="quick-host" placeholder="192.168.1.20" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
         <label>Check code (first time on Wi-Fi) <input id="quick-check" placeholder="ABCD-EFGH-JKLM-NPQR" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
         <label>Username <input id="quick-user" placeholder="Username" autocapitalize="off" autocomplete="username" spellcheck="false" required></label>
         <label>Password <input id="quick-pass" type="password" placeholder="Password" autocomplete="current-password" required></label>
@@ -86,7 +86,7 @@
           <button type="button" class="quiet" id="quick-scan">Find on Wi-Fi</button>
         </div>
       </form>
-      <p class="note">Shown on your computer in Devices, Phones or Relay Settings. Checked before your password is sent; leave blank if already trusted or using a .ts.net HTTPS address.</p>
+      <p class="note">Shown on your computer in Devices, Phones or Relay Settings. Checked before your password is sent; leave blank if already trusted.</p>
       <p class="err" id="quick-error" role="alert" hidden></p>
     </section>
 
@@ -127,15 +127,15 @@
   </section>
 
   <section id="play" data-pane="play" hidden>
-    <div class="stream-top"><a href="#home">← Home</a><span class="stream-private">Private connection</span></div>
+    <div class="stream-top"><a href="#home">← Home</a><span class="stream-private" id="stream-link-badge">Forge Link · E2EE</span></div>
     <header class="stream-hero">
       <p class="eyebrow">Forge · Remote play</p><h1>Big games.<br><em>Your space.</em></h1>
-      <p>Halo does the heavy lifting.<br>Your screen goes wherever you do.</p>
-      <div class="stream-orbit" aria-hidden="true"><div class="stream-ring"></div><span>H</span><i></i></div>
+      <p>Your PC does the heavy lifting.<br>Your screen goes wherever you do.</p>
+      <div class="stream-orbit" aria-hidden="true"><div class="stream-ring"></div><span>F</span><i></i></div>
     </header>
     <div class="stream-layout">
       <div class="stream-library">
-        <div class="section-head"><div><p class="eyebrow">Your library</p><h2>Play on <span id="stream-pc-name">Halo</span></h2></div><button class="quiet" id="stream-refresh" type="button">Refresh</button></div>
+        <div class="section-head"><div><p class="eyebrow">Your library</p><h2>Play on <span id="stream-pc-name">Your PC</span></h2></div><button class="quiet" id="stream-refresh" type="button">Refresh</button></div>
         <label id="stream-computer-label" hidden>Gaming computer<select id="stream-computer"></select></label>
         <p id="stream-status" class="note" role="status">Checking your connection…</p>
         <div class="stream-games" id="stream-games"></div>
@@ -145,11 +145,11 @@
         <details id="stream-setup-details" open><summary>Connection &amp; setup</summary>
         <p class="eyebrow">Ready when you are</p><h2>A little setup.<br>A lot of play.</h2>
         <ol>
-          <li><b>Your private connection</b><p>Open Tailscale and sign in with the same Google account as Halo. Keep it connected at home and away.</p><a href="https://play.google.com/store/apps/details?id=com.tailscale.ipn">Get Tailscale ↗</a></li>
-          <li><b>Your Forge sign-in</b><p>Use your Forge username and password. You can change them in the computer’s Account settings.</p><button type="button" class="quiet" id="stream-signin">Sign in to Halo</button></li>
+          <li><b>Built-in Forge Link</b><p>Forge Link connects directly over Wi-Fi or hole-punched UDP away from home—end-to-end encrypted, no Tailscale or third-party VPN needed.</p></li>
+          <li><b>Pair or sign in to your PC</b><p>Pair your computer in Connect (QR code or Forge username and password). Keys stay on your devices.</p><button type="button" class="quiet" id="stream-signin">Connect your PC</button></li>
           <li><b>Your streaming app</b><p>Artemis is Apollo’s Moonlight client. Tap Connect, then OK on the prefilled PC screen. Return here to finish. No PIN needed.</p><a id="stream-install" href="https://github.com/ClassicOldSong/moonlight-android/releases/latest">Get Artemis ↗</a><a class="button" id="stream-pair" hidden>Connect Artemis</a></li>
         </ol>
-        <details><summary>Screen &amp; controller</summary><p>To reconnect an existing Artemis setup, delete Halo’s PC entry in Artemis first, then Connect here again. Your games stay on Halo.</p><p id="stream-resolution">In Artemis Settings → Video resolution, choose Native once so Halo’s virtual display fits your screen. Connect your controller to this device before you play.</p><p>Apollo must be running in a signed-in Windows desktop. Wi-Fi quality and upload speed affect streaming away from home.</p></details>
+        <details><summary>Screen &amp; controller</summary><p>To reconnect an existing Artemis setup, delete the PC entry in Artemis first, then Connect here again. Your games stay on your PC.</p><p id="stream-resolution">In Artemis Settings → Video resolution, choose Native once so your PC’s virtual display fits your screen. Connect your controller to this device before you play.</p><p>Apollo must be running in a signed-in desktop session. Direct UDP is used for game video; Wi-Fi quality and upload speed affect streaming away from home.</p></details>
         </details>
         <p id="stream-error" class="err" role="alert" hidden></p>
       </aside>
@@ -420,7 +420,7 @@
     <div class="main" data-pane="computers">
       <h2>Your computers</h2>
       <div id="computers" class="computers"></div>
-      <p class="muted" id="none" hidden>No computer yet. Add one below: Heat, Mirror or the XPS, each with Forge open.</p>
+      <p class="muted" id="none" hidden>No computer paired yet. Add one below—Forge Link keeps it reachable at home and away without Tailscale.</p>
 
       <details class="card" id="add">
         <summary id="add-title">Add a computer</summary>
@@ -444,22 +444,22 @@
       </details>
 
       <details class="card" id="owner" open>
-        <summary>Quick owner sign-in (Wi-Fi or Tailscale)</summary>
-        <p>Sign in with your Forge phone username and password. Both Halo and your laptop are added automatically so you can switch between them with one tap.</p>
+        <summary>Sign in with your Forge account (Wi-Fi or Forge Link)</summary>
+        <p>Sign in with your Forge username and password. Your paired computers are added automatically with Forge Link enabled so you can switch between them with one tap.</p>
         <form id="owner-signin-form" autocomplete="on">
-          <label>Address <input id="owner-host" placeholder="192.168.1.20, 100.x.y.z, or computer.your-tailnet.ts.net" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
+          <label>Address <input id="owner-host" placeholder="192.168.1.20" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
           <label>Check code (first time on Wi-Fi) <input id="owner-check" placeholder="ABCD-EFGH-JKLM-NPQR" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
           <label>Username <input id="owner-user" placeholder="Username" autocapitalize="off" autocomplete="username" spellcheck="false" required></label>
           <label>Password <input id="owner-pass" type="password" placeholder="Password" autocomplete="current-password" required></label>
           <button type="submit" id="owner-go">Sign in</button>
         </form>
-        <p class="note">Shown on your computer in Devices, Phones or Relay Settings. Checked before your password is sent; leave blank if already trusted or using a .ts.net HTTPS address.</p>
+        <p class="note">Shown on your computer in Devices, Phones or Relay Settings. Checked before your password is sent; leave blank if already trusted.</p>
         <p class="err" id="owner-error" role="alert" hidden></p>
       </details>
 
       <details class="card" id="tailscale-legacy">
-        <summary>Architect TOTP over Tailscale</summary>
-        <p>For authenticator-code login over .ts.net.</p>
+        <summary>Optional: legacy Tailscale (.ts.net)</summary>
+        <p>Optional fallback if you already run Tailscale on your own network.</p>
         <form action="/connect" method="get">
           <input name="host" id="host" placeholder="computer.your-tailnet.ts.net" autocapitalize="off" autocomplete="off" spellcheck="false" required pattern="[A-Za-z0-9\-]+(\.[A-Za-z0-9\-]+)+\.ts\.net" aria-label="Tailscale address">
           <button type="submit">Open Forge</button>

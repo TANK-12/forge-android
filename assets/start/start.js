@@ -58,9 +58,9 @@ function homeClock() {
 }
 // The APK's start page: a top in the picked Forge theme, the Visualiser
 // and Wallpaper and widgets one tap away, the paired computers side by side
-// (Heat, Mirror, the XPS) with their apps, adding one (found on the Wi-Fi, a pairing link
-// or typed codes), files shared to Forge waiting for a computer, the
-// owner's Tailscale way, the apps bundled in the APK, and this Forge's
+// with their apps, adding one (found on the Wi-Fi, a pairing link
+// or typed codes), Forge Link away-from-home connections, files shared to Forge
+// waiting for a computer, the apps bundled in the APK, and this Forge's
 // version and updates. Main.java answers /computers.json, /hub.json?host=,
 // /scan.json, /look.json, /update.json, /pair, /open, /forget, /send,
 // /visualiser, /theme, /update-check, /update-install, /wall-live, /wall-still and
@@ -248,7 +248,7 @@ function load() {
           $("quick-login-form").hidden = !playLogin;
           $("quick-home-note").textContent = playLogin
             ? "Sign in to the computer you want to play on."
-            : "Pick Halo or Laptop to see Relay, chat, or use Forge:";
+            : "Pick a paired computer to see Relay, chat, or use Forge:";
           qpcs.replaceChildren(
             ...ownerPcs.map((c) => action(`${c.name || c.host} · Relay`, where(c.host, "relay"), false)),
             ...ownerPcs.map((c) => action(`${c.name || c.host} · Apps`, where(c.host, "apps"), true)),
@@ -495,7 +495,7 @@ if ($("quick-scan")) {
           if (!r.found[0].paired && $("quick-check")) $("quick-check").focus();
           else $("quick-user").focus();
         } else if ($("quick-error")) {
-          $("quick-error").textContent = r.error || "No computer found on this Wi-Fi; enter its Tailscale address.";
+          $("quick-error").textContent = r.error || "No computer found on this Wi-Fi; enter its address or scan its QR code.";
           $("quick-error").hidden = false;
         }
       })

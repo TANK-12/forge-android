@@ -2,22 +2,28 @@
 
 A small Android app for Forge, the desktop tool hub. One WebView.
 
-**0.25 — Play on Halo:** Home now has a private PC game library. Sign in with
- your Forge account, install Tailscale and Artemis, then Connect Artemis once.
- Tap OK on Artemis’s prefilled PC screen, then return to Forge and tap Refresh
- to finish granting play/controller access;
- later a game opens with one tap. To reconnect, remove Halo’s PC entry in
- Artemis first (your games stay on Halo). No repeated PIN and no public Apollo ports.
- Choose **Native** in Artemis Video resolution once so Apollo's virtual
- display fits your screen. Pair a controller to your Android device before
- playing. Halo needs an active signed-in Windows desktop; a signed-out PC
- cannot stream. Physical tablet/controller and cellular use are unverified.
+**0.28 — Forge Link (no Tailscale needed) & clean device names:** Forge now
+ includes its own end-to-end encrypted peer-to-peer connection layer (**Forge
+ Link**): direct on Wi-Fi, NAT hole-punched UDP away from home (designed for
+ low-latency 1080p60+ Steam game streaming and remote control), with an
+ encrypted control-relay fallback for hub access and over-the-air updates. Keys
+ are generated on each device at pairing and never leave your devices. Tailscale
+ is now optional and off by default. Hard-coded computer names were removed; the
+ app shows the name you give each PC at pairing (or "Your PC").
+
+**0.25 — Remote Play:** Home has a private PC game library. Pair or sign in to
+ your PC with Forge Link, install Artemis, then tap Connect Artemis once. Tap OK
+ on Artemis's prefilled PC screen, then return to Forge and tap Refresh to finish
+ granting play/controller access; later a game opens with one tap. To reconnect,
+ remove the PC entry in Artemis first (your games stay on your PC). Choose
+ **Native** in Artemis Video resolution once so your PC's virtual display fits
+ your screen. Pair a controller to your Android device before playing. Your PC
+ needs an active signed-in desktop session to stream.
 
 Artemis is installed separately from its official releases; no client code is
 embedded in Forge. This keeps its decoder/controller support and licence
-separate. The computer adapter and Apollo password stay on your computer,
-under Relay secrets, and never ship in this APK. Setup and verification:
-`../WIP.md`.
+separate. Streaming credentials stay on your computer and never ship in this
+APK. Setup and verification: `../WIP.md`.
 
 **0.23 — Forge for Android 2:** redesigned for
 both tablets (multi-pane bento Home, side-by-side Studio, split Settings and
@@ -72,7 +78,7 @@ framed and avoid white clipping.
 The original play/pause toggle stays for players that support only toggling.
 Pause sends a direct command without guessing whether the player is local or
 casting. The tablet's original button fault has not been reproduced on the
-emulator; physical BPad confirmation remains pending.
+emulator; physical tablet confirmation remains pending.
 
 **0.17:** Forge's wallpaper, particles and clock across a touch-friendly Home,
 Apps, Wallpaper, Computers and Settings shell. Search all 19 bundled tools
@@ -85,9 +91,8 @@ possible system pickers, wallpaper policy, Android's selected service and
 particle/battery settings. Try another Android screen explicitly retries a
 fallback. A missing system picker remains a system limitation: a normal app
 cannot silently install a privileged live-wallpaper picker. Still pictures
-are always labelled separately. Android14 emulator application, changing
-launcher frames and cancellation after process death were checked; Emerson's
-physical BNCF tablet has not been checked. Current details: ../WIP.md.
+are always labelled separately. Android 14 emulator application, changing
+launcher frames and cancellation after process death were checked. Current details: ../WIP.md.
 
 The app includes:
 
@@ -102,9 +107,9 @@ The app includes:
   page then lists the apps the computer offers this phone. If the computer
   answers with another certificate, the app refuses it: forget the computer
   and pair again. Forget this computer also signs the phone out there.
-- **Your own laptop over Tailscale** (the owner's way, folded away): type the
-  laptop's Tailscale name ending in `.ts.net`, then sign in with its
-  password and authenticator code.
+- **Optional legacy Tailscale (.ts.net)** (folded away, off by default): if
+  you already use Tailscale on your own devices, you can optionally enter a
+  `.ts.net` address instead of using built-in Forge Link.
 - **On this phone**: Forge apps bundled in the APK that run with no computer
   at all: Focus, Mind test and the local AI, plus MIDI Studio, Loops, Reps,
   Devotion, Bible, Prompts, Notes, Recall, Tokens and Line prints in 0.10.
