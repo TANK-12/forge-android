@@ -12,6 +12,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
@@ -99,7 +100,11 @@ public class Main extends Activity {
   static final String LOCAL = ".offline.forge";
   static final String START = "start" + LOCAL;
   static final int HUB_PORT = 9464;
-  static final int DARK = Color.rgb(11, 13, 18);
+  static final int DARK = Color.rgb(15, 17, 21);
+  static final int PANEL = Color.rgb(23, 26, 33);
+  static final int TEXT = Color.rgb(231, 233, 238);
+  static final int MUTED = Color.rgb(162, 171, 192);
+  static final int ACCENT = Color.rgb(230, 163, 200);
   boolean pageGone;
   WebView web;
   LinearLayout bar;
@@ -770,11 +775,13 @@ public class Main extends Activity {
     bar = new LinearLayout(this);
     bar.setOrientation(LinearLayout.HORIZONTAL);
     bar.setGravity(Gravity.CENTER_VERTICAL);
-    bar.setBackgroundColor(Color.rgb(20, 24, 33));
+    bar.setBackgroundColor(PANEL);
     TextView home = barButton("‹  Forge", "Back to the start page and your computers");
+    home.setTextColor(ACCENT);
+    home.setTypeface(Typeface.DEFAULT_BOLD);
     home.setOnClickListener(v -> web.loadUrl(startUrl(null)));
     barTitle = new TextView(this);
-    barTitle.setTextColor(Color.rgb(154, 163, 181));
+    barTitle.setTextColor(MUTED);
     barTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
     barTitle.setSingleLine(true);
     barTitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -829,7 +836,7 @@ public class Main extends Activity {
     TextView b = new TextView(this);
     b.setText(text);
     b.setContentDescription(about);
-    b.setTextColor(Color.rgb(232, 235, 242));
+    b.setTextColor(TEXT);
     b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
     b.setGravity(Gravity.CENTER);
     b.setPadding(dp(16), 0, dp(16), 0);
@@ -868,7 +875,8 @@ public class Main extends Activity {
         TextView btn = barButton(shortLbl, "Switch to " + shortLbl);
         btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         btn.setPadding(dp(10), 0, dp(10), 0);
-        btn.setTextColor(active ? Color.rgb(124, 200, 164) : Color.rgb(160, 170, 188));
+        btn.setTextColor(active ? ACCENT : MUTED);
+        btn.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
         if (!active) {
           final JSONObject targetEntry = item;
           btn.setOnClickListener(v -> switchComputer(targetEntry));
