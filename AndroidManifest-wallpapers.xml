@@ -4,13 +4,16 @@
      apps/wallpapers/static codebase as Forge for Android, without bundling the
      23 unrelated offline Forge apps or requiring a paired Forge computer. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.forge.wallpapers" android:versionCode="28" android:versionName="0.28">
+    package="app.forge.wallpapers" android:versionCode="29" android:versionName="0.29">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <uses-permission android:name="android.permission.SET_WALLPAPER" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
   <uses-feature android:name="android.hardware.microphone" android:required="false" />
   <queries>
@@ -108,6 +111,11 @@
       <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_custom_board" />
     </receiver>
+    <service android:name="app.forge.phone.ForgeLinkService" android:exported="false"
+        android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="End-to-end encrypted peer-to-peer device link tunnel" />
+    </service>
     <service android:name="app.forge.phone.MediaBridge" android:exported="true"
         android:label="@string/media_listener"
         android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">

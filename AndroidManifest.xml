@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.forge.phone" android:versionCode="28" android:versionName="0.28">
+    package="app.forge.phone" android:versionCode="29" android:versionName="0.29">
   <queries><package android:name="com.limelight.noir" /></queries>
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
@@ -16,6 +16,10 @@
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <!-- a theme picture as a plain still wallpaper (task 1322) -->
   <uses-permission android:name="android.permission.SET_WALLPAPER" />
+  <!-- Forge Link (task 2159): keep encrypted P2P game-streaming & hub tunnels alive in background -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
   <!-- task 1330 & 1591: find the tablet's live wallpaper screen and default launcher -->
   <queries>
@@ -105,6 +109,12 @@
     </receiver>
     <service android:name=".JobsWidget$Refresh" android:exported="false"
         android:permission="android.permission.BIND_JOB_SERVICE" />
+    <!-- Forge Link (task 2159): E2EE P2P UDP/TCP tunnel keepalive while streaming games -->
+    <service android:name=".ForgeLinkService" android:exported="false"
+        android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+          android:value="End-to-end encrypted peer-to-peer game streaming and device link tunnel" />
+    </service>
     <!-- Optional event-driven media session reader for MediaWidget song titles (task 1591) -->
     <service android:name=".MediaBridge" android:exported="true" android:label="@string/media_listener"
         android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">

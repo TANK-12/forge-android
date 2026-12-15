@@ -8,8 +8,10 @@ import java.math.BigInteger;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
@@ -513,62 +515,69 @@ public final class ForgeLink {
 
   // -- STUN RFC 5389 -----------------------------------------------------------
 
-  static String stunDiscover(DatagramSocket sock) {
-    byte[] txId = new byte[12];
-    RNG.nextBytes(txId);
+  static String parseStunXorMapped(byte[] buf, int len, byte[] expectedTxId) {
+    if (buf == null || len < 20 || expectedTxId == null || expectedTxId.length != 12) return null;
     int cookie = 0x2112A442;
-    ByteBuffer req = ByteBuffer.allocate(20);
-    req.putShort((short) 0x0001).putShort((short) 0).putInt(cookie).put(txId);
-    byte[] reqBytes = req.array();
-    String[][] servers = {{"stun.cloudflare.com", "3478"}, {"stun.l.google.com", "19302"}};
-    int oldTimeout = 0;
+    ByteBuffer rb = ByteBuffer.wrap(buf, 0, len);
+    int mtype = rb.getShort() & 0xffff;
+    int mlen = rb.getShort() & 0xffff;
+    int mcookie = rb.getInt();
+    byte[] rtx = new byte[12];
+    rb.get(rtx);
+    if (mtype != 0x0101 || mcookie != cookie || !Arrays.equals(expectedTxId, rtx)) return null;
+    int pos = 20;
+    int end = Math.min(len, 20 + mlen);
+    while (pos + 4 <= end) {
+      int atype = ((buf[pos] & 0xff) << 8) | (buf[pos + 1] & 0xff);
+      int alen = ((buf[pos + 2] & 0xff) << 8) | (buf[pos + 3] & 0xff);
+      int voff = pos + 4;
+      pos += 4 + ((alen + 3) & ~3);
+      if (atype == 0x0020 && alen >= 8 && voff + 8 <= end && buf[voff + 1] == 0x01) {
+        int xport = (((buf[voff + 2] & 0xff) << 8) | (buf[voff + 3] & 0xff)) ^ (cookie >>> 16);
+        int xip = ByteBuffer.wrap(buf, voff + 4, 4).getInt() ^ cookie;
+        return ((xip >>> 24) & 0xff) + "." + ((xip >>> 16) & 0xff) + "."
+            + ((xip >>> 8) & 0xff) + "." + (xip & 0xff) + ":" + xport;
+      }
+    }
+    return null;
+  }
+
+  static List<String> localLanEndpoints(int port) {
+    List<String> out = new ArrayList<>();
+    if (port <= 0) return out;
     try {
-      oldTimeout = sock.getSoTimeout();
-      sock.setSoTimeout(1200);
-      byte[] buf = new byte[1024];
-      for (String[] s : servers) {
-        try {
-          InetAddress addr = InetAddress.getByName(s[0]);
-          sock.send(new DatagramPacket(reqBytes, reqBytes.length, addr, Integer.parseInt(s[1])));
-          DatagramPacket dp = new DatagramPacket(buf, buf.length);
-          sock.receive(dp);
-          int len = dp.getLength();
-          if (len < 20) continue;
-          ByteBuffer rb = ByteBuffer.wrap(buf, 0, len);
-          int mtype = rb.getShort() & 0xffff;
-          int mlen = rb.getShort() & 0xffff;
-          int mcookie = rb.getInt();
-          byte[] rtx = new byte[12];
-          rb.get(rtx);
-          if (mtype != 0x0101 || mcookie != cookie || !Arrays.equals(txId, rtx)) continue;
-          int pos = 20;
-          int end = Math.min(len, 20 + mlen);
-          while (pos + 4 <= end) {
-            int atype = ((buf[pos] & 0xff) << 8) | (buf[pos + 1] & 0xff);
-            int alen = ((buf[pos + 2] & 0xff) << 8) | (buf[pos + 3] & 0xff);
-            int voff = pos + 4;
-            pos += 4 + ((alen + 3) & ~3);
-            if (atype == 0x0020 && alen >= 8 && voff + 8 <= end && buf[voff + 1] == 0x01) {
-              int xport = (((buf[voff + 2] & 0xff) << 8) | (buf[voff + 3] & 0xff)) ^ (cookie >>> 16);
-              int xip = ByteBuffer.wrap(buf, voff + 4, 4).getInt() ^ cookie;
-              return ((xip >>> 24) & 0xff) + "." + ((xip >>> 16) & 0xff) + "."
-                  + ((xip >>> 8) & 0xff) + "." + (xip & 0xff) + ":" + xport;
-            }
+      java.util.Enumeration<NetworkInterface> nics = NetworkInterface.getNetworkInterfaces();
+      while (nics != null && nics.hasMoreElements()) {
+        NetworkInterface nic = nics.nextElement();
+        if (!nic.isUp() || nic.isLoopback()) continue;
+        java.util.Enumeration<InetAddress> addrs = nic.getInetAddresses();
+        while (addrs.hasMoreElements()) {
+          InetAddress a = addrs.nextElement();
+          if (!(a instanceof Inet4Address) || a.isLoopbackAddress() || a.isLinkLocalAddress()) continue;
+          byte[] raw = a.getAddress();
+          int b0 = raw[0] & 0xff, b1 = raw[1] & 0xff;
+          if (b0 == 100 && b1 >= 64 && b1 <= 127) continue; // skip CGNAT / Tailscale
+          if (b0 == 10 || (b0 == 172 && b1 >= 16 && b1 <= 31) || (b0 == 192 && b1 == 168)) {
+            String ep = a.getHostAddress() + ":" + port;
+            if (!out.contains(ep) && out.size() < 6) out.add(ep);
           }
-        } catch (IOException ignored) {
-          // try next STUN server
         }
       }
     } catch (Exception ignored) {
-      // STUN optional
-    } finally {
-      try {
-        sock.setSoTimeout(oldTimeout);
-      } catch (Exception ignored) {
-        // ignore
-      }
+      // best effort
     }
-    return "";
+    return out;
+  }
+
+  static int extractIntField(String json, String key) {
+    if (json == null || key == null) return 0;
+    Matcher m = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*(\\d+)").matcher(json);
+    if (!m.find()) return 0;
+    try {
+      return Integer.parseInt(m.group(1));
+    } catch (NumberFormatException e) {
+      return 0;
+    }
   }
 
   // -- Signed Rendezvous Client (matches sites/link/functions/v1/[[path]].js) --
@@ -741,9 +750,17 @@ public final class ForgeLink {
       volatile boolean finRecv = false;
       volatile int finSeq = -1;
       volatile boolean closed = false;
+      final int remotePort;
+      volatile boolean openAcked = false;
+      volatile long openSentMs = System.currentTimeMillis();
+      volatile int openTries = 0;
+      volatile long finSentMs = 0L;
+      volatile int finTries = 0;
+      volatile boolean finAcked = false;
 
-      TcpStream(int id, Socket sock) throws IOException {
+      TcpStream(int id, int remotePort, Socket sock) throws IOException {
         this.id = id;
+        this.remotePort = remotePort;
         this.sock = sock;
         this.out = sock.getOutputStream();
         this.in = sock.getInputStream();
@@ -793,6 +810,43 @@ public final class ForgeLink {
       maint.start();
     }
 
+    private final Set<Integer> exposedTcpPorts = ConcurrentHashMap.newKeySet();
+    private volatile byte[] pendingStunTx;
+    private volatile CountDownLatch pendingStunLatch;
+    private volatile String pendingStunResult;
+    private volatile long lastRelayActivityMs = System.currentTimeMillis();
+
+    private String stunDiscoverViaLoop() {
+      if (rendezvousUrl.startsWith("http://127.") || rendezvousUrl.startsWith("http://localhost")) {
+        return "";
+      }
+      byte[] txId = new byte[12];
+      RNG.nextBytes(txId);
+      int cookie = 0x2112A442;
+      ByteBuffer req = ByteBuffer.allocate(20);
+      req.putShort((short) 0x0001).putShort((short) 0).putInt(cookie).put(txId);
+      byte[] reqBytes = req.array();
+      String[][] servers = {{"stun.cloudflare.com", "3478"}, {"stun.l.google.com", "19302"}};
+      for (String[] s : servers) {
+        try {
+          pendingStunResult = null;
+          pendingStunTx = txId;
+          pendingStunLatch = new CountDownLatch(1);
+          InetAddress addr = InetAddress.getByName(s[0]);
+          udpSock.send(new DatagramPacket(reqBytes, reqBytes.length, addr, Integer.parseInt(s[1])));
+          if (pendingStunLatch.await(1000, TimeUnit.MILLISECONDS) && pendingStunResult != null) {
+            return pendingStunResult;
+          }
+        } catch (Exception ignored) {
+          // try next STUN server
+        } finally {
+          pendingStunTx = null;
+          pendingStunLatch = null;
+        }
+      }
+      return "";
+    }
+
     public String currentPath() {
       if (session == null) return "disconnected";
       return viaRelay ? "relay" : "direct";
@@ -827,15 +881,16 @@ public final class ForgeLink {
 
       // 2. Rendezvous knock + NAT hole punch.
       if (!rendezvousUrl.isEmpty()) {
-        String stun = allowDirect && !forceRelay ? stunDiscover(udpSock) : "";
+        String stun = allowDirect && !forceRelay ? stunDiscoverViaLoop() : "";
         Map<String, Object> fields = new HashMap<>();
         fields.put("to_peer", peerId);
         fields.put("stun_addr", stun);
         fields.put("udp_port", udpSock.getLocalPort());
-        fields.put("lan", Collections.emptyList());
-        fields.put("init_b64", b64u(initPkt));
+        fields.put("lan", allowDirect ? localLanEndpoints(udpSock.getLocalPort()) : Collections.emptyList());
+        fields.put("init_b64", "");
         String ans = rendezvousPost(ident, rendezvousUrl, "knock", fields);
-        if (allowDirect && !forceRelay && ans.contains("\"online\":true")) {
+        boolean online = Pattern.compile("\"online\"\\s*:\\s*true").matcher(ans).find();
+        if (allowDirect && !forceRelay && online) {
           List<InetSocketAddress> cands = new ArrayList<>();
           for (String lanEp : extractStrings(ans, "lan")) {
             InetSocketAddress isa = parseEndpoint(lanEp);
@@ -844,8 +899,18 @@ public final class ForgeLink {
           String stunEp = Link.field(ans, "stun_addr");
           InetSocketAddress stIsa = parseEndpoint(stunEp);
           if (stIsa != null && !cands.contains(stIsa)) cands.add(stIsa);
+          String obsIp = Link.field(ans, "observed_ip");
+          int obsPort = extractIntField(ans, "udp_port");
+          if (obsIp != null && !obsIp.isEmpty() && obsPort > 0) {
+            InetSocketAddress obsIsa = parseEndpoint(obsIp + ":" + obsPort);
+            if (obsIsa != null && !cands.contains(obsIsa)) cands.add(obsIsa);
+          }
           byte[] punch = buildPunch(ident.peerId, peerId);
           for (int round = 0; round < 3; round++) {
+            // Fresh ephemeral init with strictly newer ts_ms per hole-punch round.
+            built = buildHandshakeInit(ident, peerId);
+            initPkt = (byte[]) built[0];
+            pendingInit = (PendingInit) built[1];
             for (InetSocketAddress ep : cands) {
               try {
                 udpSock.send(new DatagramPacket(punch, punch.length, ep));
@@ -863,7 +928,12 @@ public final class ForgeLink {
         }
 
         // 3. Fallback: encrypted control relay (control/hub/updates only).
+        // Fresh init packet ensures strictly newer ts_ms even if a direct init landed earlier.
+        built = buildHandshakeInit(ident, peerId);
+        initPkt = (byte[]) built[0];
+        pendingInit = (PendingInit) built[1];
         viaRelay = true;
+        lastRelayActivityMs = System.currentTimeMillis();
         Map<String, Object> rf = new HashMap<>();
         rf.put("to_peer", peerId);
         rf.put("blobs_b64", Collections.singletonList(b64u(initPkt)));
@@ -908,6 +978,16 @@ public final class ForgeLink {
       }
     }
 
+    public int exposeTcpIfNeeded(int port) throws IOException {
+      if (exposedTcpPorts.contains(port)) return port;
+      return exposeTcp(port, port);
+    }
+
+    public int exposeUdpIfNeeded(int port) throws IOException {
+      if (localUdpSocks.containsKey(port)) return port;
+      return exposeUdp(port, port);
+    }
+
     public int exposeTcp(int remotePort) throws IOException {
       return exposeTcp(remotePort, remotePort);
     }
@@ -918,6 +998,7 @@ public final class ForgeLink {
       ss.bind(new InetSocketAddress(InetAddress.getByName(loopbackIp), localPort));
       tcpServers.add(ss);
       int boundPort = ss.getLocalPort();
+      exposedTcpPorts.add(boundPort);
       Thread acceptThread = new Thread(() -> {
         while (running && !ss.isClosed()) {
           try {
@@ -980,8 +1061,9 @@ public final class ForgeLink {
         try {
           if (session == null) connect(8000, false);
           int sid = nextStreamId.getAndIncrement();
-          st = new TcpStream(sid, cli);
+          st = new TcpStream(sid, remotePort, cli);
           streams.put(sid, st);
+          st.openSentMs = System.currentTimeMillis();
           ByteBuffer open = ByteBuffer.allocate(7);
           open.put(CH_TCP_OPEN).putInt(sid).putShort((short) remotePort);
           sendEncrypted(open.array(), true);
@@ -999,6 +1081,7 @@ public final class ForgeLink {
             int n = st.in.read(buf);
             if (n < 0) {
               st.finSent = true;
+              st.finSentMs = System.currentTimeMillis();
               ByteBuffer fin = ByteBuffer.allocate(9);
               fin.put(CH_TCP_FIN).putInt(sid).putInt(st.sendNext);
               sendEncrypted(fin.array(), true);
@@ -1064,6 +1147,7 @@ public final class ForgeLink {
         if (!viaRelay && allowDirect && activeAddr != null) {
           udpSock.send(new DatagramPacket(pkt, pkt.length, activeAddr));
         } else if (!rendezvousUrl.isEmpty()) {
+          lastRelayActivityMs = System.currentTimeMillis();
           relayOutbox.add(pkt);
         }
       } catch (Exception ignored) {
@@ -1078,6 +1162,16 @@ public final class ForgeLink {
           DatagramPacket dp = new DatagramPacket(buf, buf.length);
           udpSock.receive(dp);
           byte[] pkt = Arrays.copyOf(dp.getData(), dp.getLength());
+          byte[] stunTx = pendingStunTx;
+          if (stunTx != null && pkt.length >= 20 && pkt[0] == 0x01 && pkt[1] == 0x01) {
+            String mapped = parseStunXorMapped(pkt, pkt.length, stunTx);
+            if (mapped != null) {
+              pendingStunResult = mapped;
+              CountDownLatch l = pendingStunLatch;
+              if (l != null) l.countDown();
+              continue;
+            }
+          }
           InetSocketAddress src = new InetSocketAddress(dp.getAddress(), dp.getPort());
           onRawPacket(pkt, src, false);
         } catch (SocketTimeoutException ignored) {
@@ -1183,12 +1277,16 @@ public final class ForgeLink {
       }
       if (ch == CH_TCP_ACK && frame.length >= 13) {
         int ackSeq = ByteBuffer.wrap(frame, 5, 4).getInt();
+        st.openAcked = true;
         if (ackSeq > st.sendUnacked) {
           st.sendUnacked = ackSeq;
           for (Integer seq : new ArrayList<>(st.unacked.keySet())) {
             Seg seg = st.unacked.get(seq);
             if (seg != null && seq + seg.data.length <= ackSeq) st.unacked.remove(seq);
           }
+        }
+        if (st.finSent && st.unacked.isEmpty() && ackSeq >= st.sendNext) {
+          st.finAcked = true;
         }
         return;
       }
@@ -1267,6 +1365,7 @@ public final class ForgeLink {
       if (ans.isEmpty()) return;
       afterRelay = extractMaxRelayId(ans, afterRelay);
       for (String b64 : extractRelayBlobs(ans)) {
+        lastRelayActivityMs = System.currentTimeMillis();
         onRawPacket(unb64u(b64), null, true);
       }
     }
@@ -1280,6 +1379,17 @@ public final class ForgeLink {
         long rto = viaRelay ? 450 : 120;
         for (TcpStream st : new ArrayList<>(streams.values())) {
           if (st.closed) continue;
+          if (!st.openAcked && now - st.openSentMs >= rto * Math.min(4, 1 + st.openTries)) {
+            if (st.openTries >= 8) {
+              closeStream(st);
+              continue;
+            }
+            ByteBuffer open = ByteBuffer.allocate(7);
+            open.put(CH_TCP_OPEN).putInt(st.id).putShort((short) st.remotePort);
+            sendEncrypted(open.array(), true);
+            st.openSentMs = now;
+            st.openTries++;
+          }
           for (Map.Entry<Integer, Seg> e : st.unacked.entrySet()) {
             Seg seg = e.getValue();
             if (now - seg.sentMs >= rto * Math.min(4, 1 + seg.tries)) {
@@ -1294,6 +1404,18 @@ public final class ForgeLink {
               seg.tries++;
             }
           }
+          if (st.finSent && !st.finAcked && st.unacked.isEmpty()
+              && now - st.finSentMs >= rto * Math.min(4, 1 + st.finTries)) {
+            if (st.finTries >= 6) {
+              st.finAcked = true;
+            } else {
+              ByteBuffer fin = ByteBuffer.allocate(9);
+              fin.put(CH_TCP_FIN).putInt(st.id).putInt(st.sendNext);
+              sendEncrypted(fin.array(), true);
+              st.finSentMs = now;
+              st.finTries++;
+            }
+          }
           if (st.finSent && st.finRecv && st.unacked.isEmpty()) closeStream(st);
         }
         // 2. Flush queued encrypted control-relay batches.
@@ -1304,16 +1426,21 @@ public final class ForgeLink {
             for (int i = 0; i < n; i++) batch.add(b64u(relayOutbox.remove(0)));
           }
           if (!batch.isEmpty()) {
+            lastRelayActivityMs = now;
             Map<String, Object> rf = new HashMap<>();
             rf.put("to_peer", peerId);
             rf.put("blobs_b64", batch);
             rendezvousPost(ident, rendezvousUrl, "relay/send", rf);
           }
         }
-        // 3. Poll relay while in relay mode.
-        if (viaRelay && !rendezvousUrl.isEmpty() && now - lastPoll >= 220) {
-          lastPoll = now;
-          pollRelayOnce();
+        // 3. Poll relay while in relay mode (back off when idle to preserve free-tier quota).
+        if (viaRelay && !rendezvousUrl.isEmpty()) {
+          long relayIdle = now - lastRelayActivityMs;
+          long pollGap = !streams.isEmpty() || relayIdle < 30_000 ? 220 : 15_000;
+          if (now - lastPoll >= pollGap) {
+            lastPoll = now;
+            pollRelayOnce();
+          }
         }
         // 4. Direct keepalive & stale fragment expiry.
         if (!viaRelay && session != null && now - lastKeepalive >= 20_000) {

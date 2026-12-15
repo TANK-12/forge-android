@@ -158,11 +158,15 @@ final class GameStream {
             }
             if (existing != null || ForgeLink.isTunnelAddress(active[0])) {
               if (existing == null) {
-                ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(main.getApplicationContext());
-                existing = new ForgeLink.PeerTunnel(id, linkPeer, linkPub,
-                    computer.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS),
-                    Main.linkEndpointsOf(computer), true);
-                existing.connect(8000, false);
+                try {
+                  ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(main.getApplicationContext());
+                  existing = new ForgeLink.PeerTunnel(id, linkPeer, linkPub,
+                      computer.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS),
+                      Main.linkEndpointsOf(computer), true);
+                  existing.connect(8000, false);
+                } catch (java.io.IOException ioe) {
+                  throw new Link.Failure("Could not open Forge Link tunnel: " + ioe.getMessage());
+                }
                 if ("relay".equals(existing.currentPath())) {
                   throw new Link.Failure(
                       "Game streaming needs a direct peer-to-peer UDP connection. Forge Link is currently on control-only relay.");
@@ -215,11 +219,15 @@ final class GameStream {
             }
             if (tun != null || ForgeLink.isTunnelAddress(active[0])) {
               if (tun == null) {
-                ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(main.getApplicationContext());
-                tun = new ForgeLink.PeerTunnel(id, lp, lpub,
-                    comp.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS),
-                    Main.linkEndpointsOf(comp), true);
-                tun.connect(8000, false);
+                try {
+                  ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(main.getApplicationContext());
+                  tun = new ForgeLink.PeerTunnel(id, lp, lpub,
+                      comp.optString("link_rv", ForgeLink.DEFAULT_RENDEZVOUS),
+                      Main.linkEndpointsOf(comp), true);
+                  tun.connect(8000, false);
+                } catch (java.io.IOException ioe) {
+                  throw new Link.Failure("Could not open Forge Link tunnel: " + ioe.getMessage());
+                }
                 if ("relay".equals(tun.currentPath())) {
                   throw new Link.Failure(
                       "Game streaming needs a direct peer-to-peer UDP connection. Forge Link is currently on control-only relay.");

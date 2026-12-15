@@ -208,12 +208,17 @@ public final class WallpapersActivity extends Activity {
 
     private WebResourceResponse handleApi(String path, Uri u) throws Exception {
       if ("/api/runtime".equals(path)) {
+        String ver = Updates.installedName(WallpapersActivity.this);
+        if (ver == null || ver.isEmpty()) ver = "0.29";
+        ForgeLink.Identity flId = ForgeLinkService.loadOrCreateIdentity(getApplicationContext());
         return jsonResp(200, new JSONObject()
             .put("standalone", true)
             .put("os", "android")
             .put("session", "android")
             .put("desktop_offered", false)
-            .put("version", "0.28")
+            .put("version", ver)
+            .put("forge_link_ready", true)
+            .put("forge_link_peer_id", flId.peerId)
             .toString());
       }
       if ("/api/wallpapers".equals(path)) {

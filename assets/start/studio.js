@@ -155,6 +155,9 @@
     cl.toggle("surface-solid", surf === "solid" || (surf === "auto" && effectiveLite && !lowBatteryUnplugged));
     cl.toggle("surface-glass", surf === "glass");
 
+    // Keep native WebView controls dark on our unified dark canvas even when a light wallpaper is active
+    root.style.colorScheme = "dark";
+
     // Accent / background custom overrides (updates unified --ft-* theme tokens too)
     if (/^#[0-9a-f]{6}$/i.test(cfg.accent_override || "")) {
       const onCustom = typeof light === "function"
@@ -170,7 +173,7 @@
       root.style.removeProperty("--ft-accent-2");
       root.style.removeProperty("--ft-on-accent");
     }
-    if (/^#[0-9a-f]{6}$/i.test(cfg.bg_override || "") && surf !== "oled") {
+    if (/^#[0-9a-f]{6}$/i.test(cfg.bg_override || "") && !cl.contains("surface-oled")) {
       root.style.setProperty("--bg", cfg.bg_override);
       root.style.setProperty("--ft-bg", cfg.bg_override);
     } else {
