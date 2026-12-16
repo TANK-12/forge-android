@@ -6,7 +6,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -75,6 +80,29 @@ final class WallpaperPacks {
       }
       return missing;
     }
+  }
+
+  /** Only ask for a 304 while the last complete repository import is still intact. */
+  static String repositoryStamp(File directory) {
+    File[] files = directory.listFiles(file -> file.isFile() && !file.getName().startsWith("."));
+    if (files == null || files.length == 0) return "";
+    Arrays.sort(files);
+    try {
+      MessageDigest sha = MessageDigest.getInstance("SHA-256");
+      for (File file : files) {
+        String row = file.getName() + "\0" + file.length() + "\0" + file.lastModified() + "\0";
+        sha.update(row.getBytes(StandardCharsets.UTF_8));
+      }
+      return Base64.getEncoder().encodeToString(sha.digest());
+    } catch (NoSuchAlgorithmException e) {
+      return ""; // Without a local snapshot, use a normal request.
+    }
+  }
+
+  static String repositoryTag(File directory, String saved) {
+    if (saved.isEmpty()) return "";
+    String stamp = repositoryStamp(directory);
+    return !stamp.isEmpty() && saved.startsWith(stamp + " ") ? saved.substring(stamp.length() + 1) : "";
   }
 
   static long size(List<Picture> pictures) {

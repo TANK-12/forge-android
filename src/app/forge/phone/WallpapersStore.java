@@ -1443,6 +1443,7 @@ final class WallpapersStore {
         directory = pack.directory;
         for (Picture picture : pack.pictures) picture.file.delete();
       } else if (packId.startsWith("gh:")) {
+        prefs.edit().remove("archive_" + packId).apply();
         JSONArray saved = savedGithubRepos();
         for (int i = 0; i < saved.length(); i++) {
           JSONObject repo = saved.optJSONObject(i);
@@ -1480,10 +1481,10 @@ final class WallpapersStore {
     if (target == null) throw new IOException("Repository not found");
     File destDir = new File(rootDir, safeFolder(target.optString("into", id)));
     destDir.mkdirs();
-    downloadZipInto(target.optString("url", ""), destDir, job);
+    downloadZipInto(target.optString("url", ""), destDir, job, "archive_" + id);
   }
 
-  private void downloadZipInto(String urlStr, File destDir, JobState job) throws Exception {
+  private void downloadZipInto(String urlStr, File destDir, JobState job, String cacheKey) throws Exception {
     if (!isAllowedRemoteHost(urlStr)) throw new IOException("Only GitHub HTTPS downloads are allowed");
     job.check();
     job.state = "downloading";
@@ -1492,10 +1493,13 @@ final class WallpapersStore {
     c.setConnectTimeout(CONNECT_TIMEOUT_MS);
     c.setReadTimeout(READ_TIMEOUT_MS);
     c.setInstanceFollowRedirects(true);
+    String tag = WallpaperPacks.repositoryTag(destDir, prefs.getString(cacheKey, ""));
+    if (!tag.isEmpty()) c.setRequestProperty("If-None-Match", tag);
     job.activeConn = c;
     try {
       job.check();
       int code = c.getResponseCode();
+      if (code == HttpURLConnection.HTTP_NOT_MODIFIED && !tag.isEmpty()) return;
       if (code != 200) throw new HttpStatusException(code);
       job.touch();
       long len = c.getContentLengthLong();
@@ -1602,6 +1606,16 @@ final class WallpapersStore {
       }
       job.done = capped.bytesRead();
       job.touch();
+      String etag = c.getHeaderField("ETag");
+      String stamp = WallpaperPacks.repositoryStamp(destDir);
+      synchronized (job) {
+        job.check();
+        if (job.saved > 0 && etag != null && !stamp.isEmpty()) {
+          prefs.edit().putString(cacheKey, stamp + " " + etag).apply();
+        } else {
+          prefs.edit().remove(cacheKey).apply();
+        }
+      }
     } finally {
       job.activeConn = null;
       c.disconnect();

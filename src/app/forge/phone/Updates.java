@@ -12,20 +12,17 @@ import android.content.pm.Signature;
 import android.os.Build;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import javax.net.ssl.HttpsURLConnection;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -35,66 +32,103 @@ import org.json.JSONObject;
  * /hub/api/phone-app, over that computer's pinned certificate and sign-in),
  * the owner's laptop over Tailscale, and the Forge for Android release on
  * GitHub (a forge-android.json beside forge.apk in the latest release). The
- * newest build above this one wins. Its file is fetched into the app's cache,
- * its size and SHA-256 checked against what the source said, then Android's
- * own record of the file: the same package, a higher version and the same
- * signing certificate as this install. Only then does Android's package
- * installer get it; it asks the person to confirm and keeps the app's data
- * (pairings, settings), as it refuses any build signed with another key.
- *
- * What the sources answer: {"package", "version_code", "version_name",
- * "size", "sha256", "notes"} (the site's also "apk", its download address).
+ * newest verified release wins. Reuse installed bytes where possible, then
+ * verify the complete signed APK and ask Android for install confirmation.
  */
 final class Updates {
   static final String PACKAGE = "app.forge.phone";
   static final String SITE_JSON =
       "https://github.com/TANK-12/forge-android/releases/latest/download/forge-android.json";
   static final String SITE_APK = "https://github.com/TANK-12/forge-android/releases/download/";
-  static final String HUB_JSON = "/hub/api/phone-app", HUB_APK = "/hub/api/phone-app/forge.apk";
+  static final String HUB_JSON = "/hub/api/phone-app";
   static final long MAX_APK = 200L * 1024 * 1024;
   static final long AUTO_EVERY = 12L * 60 * 60 * 1000;
   static final String DONE = "app.forge.phone.UPDATE_DONE";
 
   private Updates() {}
 
-  /** A newer build somewhere: what it is and where it comes from. */
+  /** Read only the signed text, even for offers restored from preferences. */
   static final class Offer {
-    final String kind, host, where, name, sha256, notes, apk, signer;
+    final String kind, host, where, name, sha256, notes, signed, signature;
     final long code, size;
+    final String base, patch;
+    final long patchSize;
+    boolean onSite;
 
-    Offer(String kind, String host, String where, JSONObject o) throws JSONException {
+    Offer(Context c, String kind, String host, String where, JSONObject envelope) throws JSONException {
       this.kind = kind;
       this.host = host;
       this.where = where;
-      this.code = o.getLong("version_code");
-      this.name = o.optString("version_name", String.valueOf(code));
-      this.size = o.getLong("size");
-      this.sha256 = o.getString("sha256").toLowerCase(Locale.ROOT);
-      this.notes = o.optString("notes", "");
-      this.apk = o.optString("apk", "");
-      this.signer = o.optString("signer", "").toLowerCase(Locale.ROOT);
-      if (!signer.isEmpty() && !signer.matches("[0-9a-f]{64}")) throw new JSONException("bad signer");
-      if (!PACKAGE.equals(o.optString("package", PACKAGE))) throw new JSONException("another app");
-      if (!sha256.matches("[0-9a-f]{64}") || size <= 0 || size > MAX_APK) throw new JSONException("bad file facts");
-    }
-
-    JSONObject json() {
-      try {
-        return new JSONObject().put("kind", kind).put("host", host).put("where", where)
-            .put("version_code", code).put("version_name", name).put("size", size)
-            .put("sha256", sha256).put("notes", notes).put("apk", apk).put("signer", signer);
-      } catch (JSONException e) {
-        return new JSONObject();
+      signed = envelope.getString("signed");
+      signature = envelope.getString("signature");
+      byte[] cert = certificate(c);
+      if (cert == null || !ApkDelta.trusted(cert, signed, signature)) throw new JSONException("signature");
+      JSONObject release = new JSONObject(signed);
+      code = release.getLong("version_code");
+      name = release.getString("version_name");
+      size = release.getLong("size");
+      sha256 = release.getString("sha256");
+      notes = release.optString("notes", "");
+      if (!PACKAGE.equals(release.getString("package")) || !PACKAGE.equals(c.getPackageName())
+          || !ApkDelta.hex(ApkDelta.sha().digest(cert)).equals(release.getString("signer"))
+          || !name.matches("[0-9]+(\\.[0-9]+)+") || !sha256.matches("[0-9a-f]{64}")
+          || code < 1 || size <= 0 || size > MAX_APK) throw new JSONException("invalid release");
+      JSONObject match = null;
+      long installed = installedCode(c);
+      JSONArray patches = release.optJSONArray("patches");
+      if (patches != null) {
+        for (int i = 0; i < patches.length(); i++) {
+          JSONObject candidate = patches.getJSONObject(i);
+          if (candidate.getLong("code") == installed) match = candidate;
+        }
       }
+      base = match == null ? "" : match.getString("base");
+      patch = match == null ? "" : match.getString("sha256");
+      patchSize = match == null ? 0 : match.getLong("size");
+      if (match != null && (!base.matches("[0-9a-f]{64}") || !patch.matches("[0-9a-f]{64}")
+          || patchSize <= 0 || patchSize >= size)) throw new JSONException("invalid patch");
     }
 
-    static Offer of(JSONObject o) {
-      if (o == null) return null;
+    JSONObject saved() throws JSONException {
+      return new JSONObject().put("kind", kind).put("host", host).put("where", where)
+          .put("signed", signed).put("signature", signature).put("on_site", onSite);
+    }
+
+    static Offer saved(Context c) {
       try {
-        return new Offer(o.getString("kind"), o.optString("host"), o.optString("where"), o);
+        JSONObject value = new JSONObject(prefs(c).getString("update_offer", "{}"));
+        Offer offer = new Offer(c, value.getString("kind"), value.optString("host"), value.optString("where"), value);
+        offer.onSite = value.optBoolean("on_site");
+        return offer.code > installedCode(c) && !refused(c).contains(offer.sha256) ? offer : null;
       } catch (JSONException e) {
         return null;
       }
+    }
+
+    File file(Context c) {
+      return new File(directory(c), sha256 + ".apk");
+    }
+
+    String mode(Context c) {
+      if (file(c).length() == size) return "ready";
+      if (patch.isEmpty() || patch.equals(prefs(c).getString("update_full", ""))) return "full";
+      return "delta";
+    }
+
+    File part(Context c, String mode) {
+      return new File(directory(c), ("delta".equals(mode) ? patch : sha256) + ".part");
+    }
+
+    long bytes(String mode) {
+      return "delta".equals(mode) ? patchSize : "ready".equals(mode) ? 0 : size;
+    }
+
+    JSONObject display(Context c) throws JSONException {
+      String mode = mode(c);
+      long total = bytes(mode);
+      return new JSONObject().put("where", where).put("version_name", name).put("size", size)
+          .put("notes", notes).put("sha256", sha256).put("mode", mode).put("transfer", total)
+          .put("saved", Math.min(total, part(c, mode).length()));
     }
   }
 
@@ -123,20 +157,15 @@ final class Updates {
     prefs(c).edit().putStringSet("update_refused", s).remove("update_offer").apply();
   }
 
-  /** SHA-256 of each certificate this Forge is signed with, as apksigner --print-certs shows it. */
   @SuppressWarnings("deprecation")
-  static Set<String> ourSigners(Context c) {
-    Set<String> out = new HashSet<>();
+  static byte[] certificate(Context c) {
     int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
     try {
-      MessageDigest sha = MessageDigest.getInstance("SHA-256");
-      for (Signature s : signers(c.getPackageManager().getPackageInfo(c.getPackageName(), flags))) {
-        out.add(hex(sha.digest(s.toByteArray())));
-      }
-    } catch (PackageManager.NameNotFoundException | NoSuchAlgorithmException e) {
-      // unknown: offers are not sorted by key, and vet still reads the file
+      Set<Signature> keys = signers(c.getPackageManager().getPackageInfo(c.getPackageName(), flags));
+      return keys.size() == 1 ? keys.iterator().next().toByteArray() : null;
+    } catch (PackageManager.NameNotFoundException e) {
+      return null;
     }
-    return out;
   }
 
   static SharedPreferences prefs(Context c) {
@@ -230,7 +259,7 @@ final class Updates {
       }
       try {
         Link.Reply r = Link.get(pc.host, pc.pin, HUB_JSON, pc.token);
-        found.add(offer(r.status, r.body, "computer", pc.host, where, said));
+        found.add(offer(c, r.status, r.body, "computer", pc.host, where, said));
       } catch (Link.Failure f) {
         String via = ensureTunnelHost(c, pc);
         if (via != null) {
@@ -239,7 +268,7 @@ final class Updates {
             ForgeLink.PeerTunnel tun = ForgeLink.activeTunnel(pc.linkPeer);
             boolean relayed = tun != null && "relay".equals(tun.currentPath());
             String tag = relayed ? " (Forge Link relay)" : " (Forge Link)";
-            found.add(offer(r.status, r.body, "computer", pc.host, where + tag, said));
+            found.add(offer(c, r.status, r.body, "computer", pc.host, where + tag, said));
             continue;
           } catch (Link.Failure ignored) {
             // fall through to unreachable note
@@ -252,32 +281,21 @@ final class Updates {
       try {
         HttpsURLConnection h = web("https://" + owner + ":" + Link.HUB_PORT + HUB_JSON, false);
         h.setRequestProperty("Cookie", ownerCookie);
-        found.add(offer(h.getResponseCode(), body(h), "owner", owner, "your laptop", said));
+        found.add(offer(c, h.getResponseCode(), body(h), "owner", owner, "your laptop", said));
       } catch (IOException e) {
         said.add("your laptop: does not answer");
       }
     }
     try {
       HttpsURLConnection h = web(SITE_JSON, true);
-      Offer o = offer(h.getResponseCode(), body(h), "site", "", "the Forge release site", said);
-      if (o != null && !o.apk.startsWith(SITE_APK)) {
-        said.add("the Forge release site: a download address outside the release");
-        o = null;
-      }
-      found.add(o);
+      found.add(offer(c, h.getResponseCode(), body(h), "site", "", "the Forge release site", said));
     } catch (IOException e) {
       said.add("the Forge release site: not reachable");
     }
-    // a build signed with another key (made on a computer without the release key)
-    // or refused once must not hide a good one somewhere else
-    Set<String> keys = ourSigners(c), refused = refused(c);
+    Set<String> refused = refused(c);
     Offer best = null;
     for (Offer o : found) {
       if (o == null || o.code <= have) continue;
-      if (!o.signer.isEmpty() && !keys.isEmpty() && !keys.contains(o.signer)) {
-        said.add(o.where + ": its " + o.name + " is signed with another key, so it is skipped");
-        continue;
-      }
       if (refused.contains(o.sha256)) {
         said.add(o.where + ": its " + o.name + " was refused before, so it is skipped");
         continue;
@@ -290,10 +308,18 @@ final class Updates {
         best = o;
       }
     }
+    boolean current = false;
+    for (Offer o : found) {
+      if (o == null) continue;
+      if (o.code == have) current = true;
+      if (best != null && !"site".equals(best.kind) && "site".equals(o.kind)
+          && best.sha256.equals(o.sha256) && best.patch.equals(o.patch)) best.onSite = true;
+    }
+    prefs(c).edit().putBoolean("update_current", current && best == null).apply();
     return best;
   }
 
-  static Offer offer(int status, String body, String kind, String host, String where, List<String> said) {
+  static Offer offer(Context c, int status, String body, String kind, String host, String where, List<String> said) {
     if (status == 404) {
       said.add(where + ": has no phone build");
       return null;
@@ -308,11 +334,11 @@ final class Updates {
         said.add(where + ": has no phone build");
         return null;
       }
-      Offer got = new Offer(kind, host, where, o);
+      Offer got = new Offer(c, kind, host, where, o);
       said.add(where + ": has " + got.name);
       return got;
     } catch (JSONException e) {
-      said.add(where + ": answered something else");
+      said.add(where + ": could not verify the release");
       return null;
     }
   }
@@ -340,98 +366,118 @@ final class Updates {
     }
   }
 
-  /** Where the update is fetched to (the app's own cache, nobody else's). */
-  static File file(Context c) {
-    return new File(new File(c.getCacheDir(), "update"), "forge.apk");
+  static File directory(Context c) {
+    return new File(c.getCacheDir(), "update");
   }
 
-  public interface Progress {
-    void at(long done, long size);
-  }
-
-  /** Fetch the offer's file, checking its size and SHA-256 on the way. */
-  static File fetch(Context c, Offer o, Computer pc, String ownerCookie, Progress progress) throws Stop {
-    File out = file(c);
-    File dir = out.getParentFile();
-    if (dir == null || (!dir.isDirectory() && !dir.mkdirs())) throw new Stop("This device has no room for the update.");
-    HttpsURLConnection h = null;
-    try {
-      if ("computer".equals(o.kind)) {
-        if (pc == null) throw new Stop("That computer is no longer paired.");
-        String fetchHost = pc.host;
-        if (o.where.contains("(Forge Link") || pc.host.startsWith("127.42.")) {
-          String via = ensureTunnelHost(c, pc);
-          if (via != null) fetchHost = via;
-        }
-        try {
-          h = Link.open(Link.origin(fetchHost) + HUB_APK, pc.pin);
-        } catch (IOException firstErr) {
-          String via = ensureTunnelHost(c, pc);
-          if (via != null && !via.equals(fetchHost)) {
-            h = Link.open(Link.origin(via) + HUB_APK, pc.pin);
-          } else {
-            throw firstErr;
-          }
-        }
-        h.setRequestProperty("Cookie", Link.COOKIE + "=" + pc.token);
-      } else if ("owner".equals(o.kind)) {
-        h = web("https://" + o.host + ":" + Link.HUB_PORT + HUB_APK, false);
-        if (ownerCookie != null) h.setRequestProperty("Cookie", ownerCookie);
-      } else {
-        if (!o.apk.startsWith(SITE_APK)) throw new Stop("The release site gave a download address outside the release.");
-        h = web(o.apk, true);
+  /** Only this updater's own temporary files, never wallpaper or application storage. */
+  static void clean(Context c, File keep) {
+    File[] files = directory(c).listFiles();
+    if (files == null) return;
+    for (File file : files) {
+      if (!file.equals(keep) && file.getName().matches("forge\\.apk|[0-9a-f]{64}\\.(part|apk|tmp)")) {
+        file.delete();
       }
-      h.setRequestProperty("Accept", "application/vnd.android.package-archive");
-      if (h.getResponseCode() != 200) throw new Stop(o.where + " did not hand over the update (" + h.getResponseCode() + ").");
-      MessageDigest sha = MessageDigest.getInstance("SHA-256");
-      long done = 0;
-      try (InputStream in = h.getInputStream(); OutputStream w = new FileOutputStream(out)) {
-        byte[] buf = new byte[65536];
-        long told = 0;
-        for (int n; (n = in.read(buf)) > 0; ) {
-          done += n;
-          if (done > o.size) throw new Stop("The update from " + o.where + " is bigger than it said.", true);
-          sha.update(buf, 0, n);
-          w.write(buf, 0, n);
-          if (progress != null && done - told > o.size / 50) {
-            told = done;
-            progress.at(done, o.size);
-          }
-        }
-      }
-      if (done != o.size) throw new Stop("The update from " + o.where + " stopped part way. Try again.");
-      if (!hex(sha.digest()).equals(o.sha256)) throw new Stop("The update from " + o.where + " is not the file it said. Nothing was installed.", true);
-      return out;
-    } catch (IOException e) {
-      out.delete();
-      throw new Stop(o.where + " stopped answering during the download. Try again.");
-    } catch (NoSuchAlgorithmException e) {
-      out.delete();
-      throw new Stop("This device cannot check the update.");
-    } catch (Stop s) {
-      out.delete();
-      throw s;
-    } finally {
-      if (h != null) h.disconnect();
     }
   }
 
-  static String hex(byte[] b) {
-    StringBuilder s = new StringBuilder();
-    for (byte x : b) s.append(String.format(Locale.ROOT, "%02x", x));
-    return s.toString();
+  /** URLs are derived locally. Never forward paired credentials to a release URL. */
+  static HttpsURLConnection open(Context c, Offer o, Computer pc, String cookie, String name)
+      throws IOException {
+    HttpsURLConnection request;
+    String path = HUB_JSON + "/" + name;
+    if ("computer".equals(o.kind)) {
+      if (pc == null || pc.token.isEmpty()) throw new IOException("No longer paired");
+      String host = pc.host;
+      if (o.where.contains("(Forge Link") || host.startsWith("127.42.")) {
+        String via = ensureTunnelHost(c, pc);
+        if (via != null) host = via;
+      }
+      request = Link.open(Link.origin(host) + path, pc.pin);
+      request.setRequestProperty("Cookie", Link.COOKIE + "=" + pc.token);
+    } else if ("owner".equals(o.kind)) {
+      if (cookie == null || cookie.isEmpty()) throw new IOException("Not signed in");
+      request = web("https://" + o.host + ":" + Link.HUB_PORT + path, false);
+      request.setRequestProperty("Cookie", cookie);
+    } else if ("site".equals(o.kind)) {
+      request = web(SITE_APK + "v" + o.name + "/" + name, true);
+    } else {
+      throw new IOException("Unknown source");
+    }
+    request.setRequestProperty("Accept", "application/octet-stream");
+    return request;
+  }
+
+  /** A failed delta never authorizes a full transfer. The next tap must name that choice. */
+  static File fetch(Context c, Offer o, String mode, Computer pc, String cookie, ApkDelta.Progress progress)
+      throws Stop {
+    if (!mode.equals(o.mode(c)) || o.code <= installedCode(c)) {
+      throw new Stop("The available update changed. Check the size and try again.");
+    }
+    File dir = directory(c), ready = o.file(c), part = o.part(c, mode);
+    if (!dir.isDirectory() && !dir.mkdirs()) throw new Stop("No space for this update.");
+    if ("ready".equals(mode)) {
+      vet(c, ready, o);
+      return ready;
+    }
+    boolean delta = "delta".equals(mode);
+    File base = new File(c.getApplicationInfo().sourceDir);
+    File output = delta ? new File(dir, o.sha256 + ".tmp") : part;
+    clean(c, part);
+    long needed = o.bytes(mode) - part.length() + (delta ? o.size : 0);
+    if (dir.getUsableSpace() < needed + (8L << 20)) throw new Stop("Free some space and try again.");
+    try {
+      if (delta && !o.base.equals(ApkDelta.hash(base))) throw new ApkDelta.Invalid("Different base");
+      String name = delta ? o.patch + ".fdp" : "forge.apk";
+      try {
+        ApkDelta.download(part, o.bytes(mode), delta ? o.patch : o.sha256,
+            () -> open(c, o, pc, cookie, name), progress);
+      } catch (ApkDelta.Missing e) {
+        if (!delta || !o.onSite) throw e;
+        // An older hub can lack the patch route. Only retry the very same signed patch.
+        ApkDelta.download(part, o.patchSize, o.patch,
+            () -> web(SITE_APK + "v" + o.name + "/" + name, true), progress);
+      }
+      if (delta) ApkDelta.apply(base, part, output, o.size);
+      if (delta && (output.length() != o.size || !o.sha256.equals(ApkDelta.hash(output)))) {
+        throw new ApkDelta.Invalid("Reconstruction failed");
+      }
+      if (!output.renameTo(ready)) throw new IOException("Could not keep update");
+      if (delta) part.delete();
+    } catch (ApkDelta.Invalid e) {
+      part.delete();
+      if (!delta) throw new Stop("The full update was unavailable or damaged. Check for updates again.");
+      prefs(c).edit().putString("update_full", o.patch).apply();
+      throw new Stop("The small update was unavailable or could not be verified. Nothing was installed.");
+    } catch (IOException e) {
+      throw new Stop("The update paused. Check your connection and storage, then try again.");
+    } finally {
+      if (delta) output.delete();
+    }
+    vet(c, ready, o);
+    return ready;
   }
 
   /** Android's own reading of the file: this app, a newer version, the same signing key. */
   @SuppressWarnings("deprecation")
-  static void vet(Context c, File apk) throws Stop {
+  static void vet(Context c, File apk, Offer offer) throws Stop {
+    try {
+      if (apk.length() != offer.size || !offer.sha256.equals(ApkDelta.hash(apk))) {
+        apk.delete();
+        throw new Stop("The saved update changed. Please try again.");
+      }
+    } catch (IOException e) {
+      throw new Stop("Could not read the saved update. Try again.");
+    }
     PackageManager pm = c.getPackageManager();
     int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
     PackageInfo got = pm.getPackageArchiveInfo(apk.getPath(), flags);
     if (got == null) throw new Stop("The update is not an app Android can read.", true);
     if (!c.getPackageName().equals(got.packageName)) throw new Stop("The update is another app, not Forge.", true);
     long code = Build.VERSION.SDK_INT >= 28 ? got.getLongVersionCode() : got.versionCode;
-    if (code <= installedCode(c)) throw new Stop("The update is not newer than this Forge.", true);
+    if (code != offer.code || !offer.name.equals(got.versionName) || code <= installedCode(c)) {
+      throw new Stop("This file is not the expected newer version of Forge.", true);
+    }
     Set<Signature> theirs = signers(got), ours;
     try {
       ours = signers(pm.getPackageInfo(c.getPackageName(), flags));
@@ -439,7 +485,7 @@ final class Updates {
       ours = new HashSet<>();
     }
     // Android refuses another key anyway; said here first, in plain words
-    if (!theirs.isEmpty() && !ours.isEmpty() && !theirs.equals(ours)) {
+    if (ours.isEmpty() || !theirs.equals(ours)) {
       throw new Stop("The update is signed by someone else, so Android would not put it over this Forge.", true);
     }
   }
@@ -460,7 +506,7 @@ final class Updates {
     params.setAppPackageName(c.getPackageName());
     params.setSize(apk.length());
     if (Build.VERSION.SDK_INT >= 31) {
-      params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+      params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
     }
     int id;
     try {
@@ -518,11 +564,10 @@ final class Updates {
       }
       pending = null;
       if (status == PackageInstaller.STATUS_SUCCESS) {
-        file(c).delete();
+        clean(c, null);
         tell("{\"update\":\"installed\"}");
         return;
       }
-      file(c).delete();
       String why;
       switch (status) {
         case PackageInstaller.STATUS_FAILURE_ABORTED:

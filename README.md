@@ -2,6 +2,20 @@
 
 A small Android app for Forge, the desktop tool hub. One WebView.
 
+**0.33 — Smaller updates**
+
+- Open **Settings → Check for updates**. Builds up to 0.32 need one
+  full upgrade to get this updater. Leave Forge installed.
+- **Small update** shows the download size. Forge reuses files from your
+  installed copy and checks the resulting app before Android asks you to
+  install. Checking a current build downloads only the release details.
+- Tap **Resume** after an interruption. If you cancel the Android prompt,
+  **Install saved update** uses the checked copy while it remains in the
+  device cache. A missing or damaged patch gives you a separate **Full
+  download** button with its size. You can check again before choosing.
+- Your pairings and saved wallpapers stay in place. Refreshing a GitHub
+  collection can now skip an unchanged archive when its files remain intact.
+
 **0.32 — Wallpaper downloads**
 
 - Open **Wallpapers → Packs** to see the space needed for missing files.
@@ -170,14 +184,10 @@ The app includes:
 - **Updates over the air** (0.6): the About card shows the version and a
   Check for updates button; the app also looks by itself every 12 hours
   while it is open. It asks each paired computer, the owner's laptop and the
-  latest release on this page's Releases. A newer build is downloaded,
-  checked (size, SHA-256, same app, newer version, same signing key) and
-  handed to Android's installer, which asks you to confirm (Android 12 may
-  skip the question once Forge installed itself before). A build published
-  with another signing key is skipped, and a file that turns out wrong is
-  passed over next time, so another source's copy is offered. It installs over
-  the old one, so computers, settings and the theme stay. The first time,
-  Android asks once to allow installs from Forge.
+  latest release on this page's Releases. Forge checks signed metadata
+  against its own installed certificate and downloads only on request.
+  Android checks the signed APK and asks for installation approval. The
+  first time, Android also asks once to allow installs from Forge.
 - Links to other sites open in the phone's browser. Downloads from the
   computer go to the phone's Downloads folder.
 
@@ -217,7 +227,25 @@ For whoever fixes something in the app (a Relay session included):
 3. For phones away from home: `phone/.venv/bin/python
    phone/android/publish.py v0.N "notes" --task TASK_NUMBER` makes a GitHub release with
    `forge.apk` and `forge-android.json` (the app reads the latest release's).
-   It scans for private text first; `--dry-run` stops after the scan.
+   Use the same release notes and tag matching the APK version. It checks
+   the staged APK, signature and patch hashes first. `--dry-run` stops after
+   the private text scan. Refresh both public sites as in
+   `sites/web/README.md` after confirming the tagged files and latest feed.
+
+Keep the local updates folder between releases. Publishing indexes the
+compressed APK entries and generates gzip copy/literal patches for up to
+three preceding builds. Only savings above 10% are advertised. The
+`apk-index.json` history stays on the build machine. A missing index can be
+rebuilt from the previous APK. The publisher signs the exact UTF-8 metadata
+with the release key. It includes each base hash and version, patch hash
+and size, target package, signer, version, size and SHA-256. The older
+fields outside this signed text keep the first full upgrade available.
+
+The app accepts each patch only for the matching installed APK. Patches
+are published as `<sha256>.fdp` beside the full APK on both channels.
+Both support range requests. An outdated hub without the signed fields
+is skipped by new clients. Check the actual release APK before publishing
+with `phone/tests/check_android_2212.py` and the phone test suite.
 
 Always the same signing key (`~/.config/forge/android/release.jks`, kept
 out of every repo): a build signed with another key is refused by the app

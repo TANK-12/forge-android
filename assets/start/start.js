@@ -865,6 +865,8 @@ document.querySelectorAll("#walls .tab").forEach((t) =>
 let update = {};
 
 function size(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1048576) return `${Math.ceil(bytes / 1024)} KB`;
   return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
@@ -887,18 +889,26 @@ function showUpdate(u) {
   }
   $("offer").hidden = !o;
   $("update-go").hidden = !o;
-  $("update-go").disabled = Boolean(u.fetching);
-  $("update-check").disabled = Boolean(u.checking);
+  $("update-go").disabled = $("update-check").disabled = Boolean(u.fetching || u.checking);
   $("update-notes").hidden = !(o && o.notes);
   if (o) {
     $("offer-line").textContent = `Forge ${o.version_name} is ready`;
-    $("update-go").textContent = `Update to ${o.version_name}`;
     $("update-notes").textContent = o.notes || "";
-    $("update-line").textContent = `Forge ${o.version_name} is ready from ${o.where} (${size(o.size)}).`;
+    const left = Math.max(0, o.transfer - o.saved);
+    const ready = o.mode === "ready";
+    const kind = o.mode === "delta" ? "Small update" : "Full download";
+    const action = o.saved ? (o.mode === "full" ? "Resume full download" : "Resume") : kind;
+    $("update-go").textContent = ready ? "Install saved update" :
+      left ? `${action} · ${size(left)}` : "Finish update";
+    const detail = ready ? "Saved on this device. No download needed." :
+      o.mode === "delta" ? `Reuses installed files. ${size(o.transfer)} instead of ${size(o.size)}.` :
+      `A small update isn't available. The full app is ${size(o.size)}.`;
+    $("update-line").textContent = `Forge ${o.version_name} from ${o.where}. ${detail}`;
   } else if (u.checking) {
     $("update-line").textContent = "Checking for updates...";
   } else {
-    $("update-line").textContent = u.checked ? `Forge is up to date. Checked ${ago(u.checked)}.` : "Not checked for updates yet.";
+    $("update-line").textContent = u.current ? `Forge is up to date. Checked ${ago(u.checked)}.` :
+      u.checked ? "Couldn't verify the latest version. Try checking again." : "Not checked for updates yet.";
   }
   const said = u.said || [];
   $("update-said").hidden = !said.length;
@@ -918,10 +928,13 @@ function updateSaid(r) {
   const bar = $("update-bar");
   if (r.update !== "downloading") bar.hidden = true;
   if (r.update === "checking") {
-    $("update-check").disabled = true;
+    $("update-go").disabled = $("update-check").disabled = true;
     line.textContent = "Checking for updates...";
   } else if (r.update === "checked") {
     loadUpdate();
+  } else if (r.update === "preparing" || r.update === "verifying") {
+    $("update-go").disabled = $("update-check").disabled = true;
+    line.textContent = r.update === "preparing" ? "Checking saved files…" : "Checking the signed update…";
   } else if (r.update === "downloading") {
     $("update-go").disabled = true;
     bar.hidden = false;
@@ -929,21 +942,25 @@ function updateSaid(r) {
     bar.firstElementChild.style.width = `${pct}%`;
     line.textContent = `Downloading: ${size(r.done)} of ${size(r.size)}.`;
   } else if (r.update === "allow") {
-    $("update-go").disabled = false;
-    line.textContent = "Android asks once: switch on Allow from this source, then come back. The update carries on by itself.";
+    $("update-go").disabled = $("update-check").disabled = false;
+    line.textContent = "Turn on Allow from this source, then come back to finish installing.";
   } else if (r.update === "handed" || r.update === "confirm") {
     line.textContent = "Android's installer is asking you to confirm the update.";
   } else if (r.update === "installed") {
     line.textContent = "Updated. Open Forge again to use the new version.";
   } else if (r.update === "failed") {
-    $("update-go").disabled = false;
-    $("update-check").disabled = false;
-    line.textContent = r.error || "The update did not finish.";
+    loadUpdate().then(() => {
+      const error = r.error || "The update did not finish.";
+      line.textContent = update.offer ? `${error} ${line.textContent}` : error;
+    });
   }
 }
 
 $("update-check").addEventListener("click", () => (location.href = "/update-check"));
-$("update-go").addEventListener("click", () => (location.href = "/update-install"));
+$("update-go").addEventListener("click", () => {
+  const offer = update.offer;
+  if (offer) location.href = `/update-install?sha=${offer.sha256}&mode=${offer.mode}`;
+});
 $("offer").addEventListener("click", (e) => {
   e.preventDefault();
   location.hash = "settings";

@@ -610,13 +610,18 @@ public class Main extends Activity {
 
   // -- updates over the air (task 1316) -------------------------------------------
 
-  boolean checking, fetching;
+  static volatile boolean checking, fetching;
   static final long WAIT_FOR_ALLOW = 15L * 60 * 1000; // back from "allow" later than this: tap Update again
 
   /** After an update: remember which version came before, for the home page's note. */
   void noteUpdated() {
     long now = Updates.installedCode(this), seen = prefs.getLong("seen_code", 0);
     SharedPreferences.Editor e = prefs.edit().putLong("seen_code", now);
+    if (now > seen) {
+      Updates.clean(this, null);
+      e.remove("update_waiting_at").remove("update_waiting_sha").remove("update_full")
+          .remove("update_offer").remove("update_checked").remove("update_current");
+    }
     if (seen != 0 && now > seen) e.putString("updated_from", prefs.getString("seen_name", "")).putLong("updated_at", System.currentTimeMillis());
     if (seen == 0 && Updates.updatedOver(this)) e.putString("updated_from", "").putLong("updated_at", System.currentTimeMillis());
     e.putString("seen_name", Updates.installedName(this)).apply();
@@ -641,10 +646,11 @@ public class Main extends Activity {
 
   /** Ask every source for a newer Forge; the page hears {"update":"checked"} and reads /update.json. */
   void checkUpdates() {
-    if (checking) return;
+    if (checking || fetching) return;
     checking = true;
     List<Updates.Computer> pcs = pcs();
     String owner = laptop(), cookie = ownerCookie();
+    prefs.edit().putBoolean("update_current", false).apply();
     answer("{\"update\":\"checking\"}");
     new Thread(() -> {
       List<String> said = new ArrayList<>();
@@ -660,39 +666,49 @@ public class Main extends Activity {
         checking = false;
         SharedPreferences.Editor e = prefs.edit().putLong("update_checked", System.currentTimeMillis())
             .putString("update_said", new JSONArray(said).toString());
-        if (o != null) e.putString("update_offer", o.json().toString());
-        else e.remove("update_offer");
+        Updates.Offer previous = offer();
+        if (o != null && (previous == null || o.code >= previous.code)) {
+          try {
+            e.putString("update_offer", o.saved().toString());
+            // Recheck a repaired patch unless a full download is already in progress.
+            if (o.part(this, "full").length() == 0) e.remove("update_full");
+          } catch (JSONException ignored) {
+            // Keep the previous signed offer if this one cannot be saved.
+          }
+        }
         e.apply();
-        answer("{\"update\":\"checked\"}");
+        Updates.Done.tell("{\"update\":\"checked\"}");
       });
     }).start();
   }
 
   Updates.Offer offer() {
-    try {
-      Updates.Offer o = Updates.Offer.of(new JSONObject(prefs.getString("update_offer", "{}")));
-      return o != null && o.code > Updates.installedCode(this) ? o : null;
-    } catch (JSONException e) {
-      return null;
-    }
+    return Updates.Offer.saved(this);
   }
 
   /** Fetch, check and hand the offered build to Android's installer. */
-  void installUpdate() {
+  void installUpdate(Uri request) {
     Updates.Offer o = offer();
-    if (o == null || fetching) return;
+    if (fetching || checking) return;
+    if (o == null || !o.sha256.equals(request.getQueryParameter("sha"))
+        || !o.mode(this).equals(request.getQueryParameter("mode"))) {
+      answer("{\"update\":\"checked\"}");
+      return;
+    }
+    String mode = request.getQueryParameter("mode");
     fetching = true;
     JSONObject c = "computer".equals(o.kind) ? computer(o.host) : null;
     Updates.Computer pc = c == null ? null : new Updates.Computer(o.host, c.optString("pin"), token(o.host),
         c.optString("name"), c.optString("link_peer"), c.optString("link_pub"), c.optString("link_rv"), linkEndpointsOf(c));
-    String cookie = ownerCookie();
-    answer("{\"update\":\"downloading\",\"done\":0,\"size\":" + o.size + "}");
+    String cookie = o.host.equals(laptop()) ? ownerCookie() : null;
+    answer("{\"update\":\"preparing\"}");
     new Thread(() -> {
       try {
-        File f = Updates.fetch(this, o, pc, cookie,
-            (done, size) -> answer("{\"update\":\"downloading\",\"done\":" + done + ",\"size\":" + size + "}"));
-        Updates.vet(this, f);
-        runOnUiThread(() -> handOver(f));
+        File f = Updates.fetch(this, o, mode, pc, cookie, (done, size) -> {
+          if (done == size) Updates.Done.tell("{\"update\":\"verifying\"}");
+          else Updates.Done.tell("{\"update\":\"downloading\",\"done\":" + done + ",\"size\":" + size + "}");
+        });
+        runOnUiThread(() -> handOver(f, o));
       } catch (Updates.Stop s) {
         updateFailed(o, s);
       } catch (RuntimeException e) {
@@ -707,14 +723,21 @@ public class Main extends Activity {
     String why = s.getMessage() + (s.badFile ? " Check for updates again to look for another copy." : "");
     runOnUiThread(() -> {
       fetching = false;
-      answer("{\"update\":\"failed\",\"error\":" + Link.quote(why) + "}");
+      Updates.Done.tell("{\"update\":\"failed\",\"error\":" + Link.quote(why) + "}");
     });
   }
 
   /** Android asks once whether Forge may install apps; after that the installer asks to confirm. */
-  void handOver(File f) {
+  void handOver(File f, Updates.Offer o) {
+    Main page = Updates.Done.page;
+    if (page != this) {
+      if (page == null) fetching = false;
+      else page.handOver(f, o);
+      return;
+    }
     if (!getPackageManager().canRequestPackageInstalls()) {
-      prefs.edit().putLong("update_waiting_at", System.currentTimeMillis()).apply();
+      prefs.edit().putLong("update_waiting_at", System.currentTimeMillis())
+          .putString("update_waiting_sha", o.sha256).apply();
       fetching = false;
       answer("{\"update\":\"allow\"}");
       try {
@@ -725,7 +748,7 @@ public class Main extends Activity {
       }
       return;
     }
-    prefs.edit().remove("update_waiting_at").apply();
+    prefs.edit().remove("update_waiting_at").remove("update_waiting_sha").apply();
     new Thread(() -> {
       try {
         Updates.install(this, f);
@@ -741,22 +764,22 @@ public class Main extends Activity {
   void resumeUpdate() {
     long asked = prefs.getLong("update_waiting_at", 0);
     if (asked == 0 || fetching) return;
-    File f = Updates.file(this);
-    if (System.currentTimeMillis() - asked > WAIT_FOR_ALLOW || !f.isFile() || offer() == null) {
-      // too long ago to carry on without a tap: the next Update starts again
-      prefs.edit().remove("update_waiting_at").apply();
-      f.delete();
+    Updates.Offer o = offer();
+    if (System.currentTimeMillis() - asked > WAIT_FOR_ALLOW || o == null
+        || !o.sha256.equals(prefs.getString("update_waiting_sha", "")) || !o.file(this).isFile()) {
+      prefs.edit().remove("update_waiting_at").remove("update_waiting_sha").apply();
       return;
     }
+    File f = o.file(this);
     if (!getPackageManager().canRequestPackageInstalls()) return;
     fetching = true;
     new Thread(() -> {
       try {
-        Updates.vet(this, f); // the file again: the app may have been closed meanwhile
-        runOnUiThread(() -> handOver(f));
+        Updates.vet(this, f, o);
+        runOnUiThread(() -> handOver(f, o));
       } catch (Updates.Stop s) {
         prefs.edit().remove("update_waiting_at").apply();
-        updateFailed(offer(), s);
+        updateFailed(o, s);
       } catch (RuntimeException e) {
         prefs.edit().remove("update_waiting_at").apply();
         runOnUiThread(() -> fetching = false);
@@ -767,14 +790,15 @@ public class Main extends Activity {
   /** This Forge, the newer one found (if any), when and what was last asked; a due check starts. */
   WebResourceResponse updateJson() {
     long checked = prefs.getLong("update_checked", 0);
-    boolean due = System.currentTimeMillis() - checked > Updates.AUTO_EVERY;
+    boolean due = !fetching && System.currentTimeMillis() - checked > Updates.AUTO_EVERY;
     if (due) runOnUiThread(this::checkUpdates);
     Updates.Offer o = offer();
     JSONObject out = new JSONObject();
     try {
       out.put("version", Updates.installedName(this)).put("code", Updates.installedCode(this))
           .put("checked", checked).put("checking", checking || due).put("fetching", fetching)
-          .put("offer", o == null ? JSONObject.NULL : o.json())
+          .put("current", prefs.getBoolean("update_current", false))
+          .put("offer", o == null ? JSONObject.NULL : o.display(this))
           .put("said", new JSONArray(prefs.getString("update_said", "[]")))
           .put("updated_from", prefs.getString("updated_from", ""))
           .put("updated_at", prefs.getLong("updated_at", 0));
@@ -1961,7 +1985,7 @@ public class Main extends Activity {
           else if (path.equals("/widget-add")) widgetAdd(uri.getQueryParameter("kind"));
           else if (path.equals("/studio-pin")) studioPin(uri.getQueryParameter("id"), uri.getQueryParameter("size"));
           else if (path.equals("/media-access")) openMediaAccess();
-          else installUpdate();
+          else installUpdate(uri);
         }
         return true;
       }
