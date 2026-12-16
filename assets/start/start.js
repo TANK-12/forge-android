@@ -6,6 +6,34 @@ try { homePins = JSON.parse(localStorage.getItem("forge.android.pins")); } catch
 if (!Array.isArray(homePins)) homePins = null;
 let connectScanned = false;
 let automaticSearch = false;
+let computerList = [];
+let loadNumber = 0;
+let refreshTimer = 0;
+let sending = false;
+let rememberRecent = false;
+let recents = [];
+try {
+  rememberRecent = localStorage.getItem("forge.android.remember") === "yes";
+  const saved = JSON.parse(localStorage.getItem("forge.android.recent"));
+  if (rememberRecent && Array.isArray(saved)) recents = saved.slice(0, 3);
+} catch { /* private storage unavailable */ }
+
+function pinsForHome() {
+  return homePins === null ? localApps.slice(0, 6).map((app) => app.name) : homePins;
+}
+
+function renderHomeApps() {
+  const pins = pinsForHome();
+  const home = $("home-apps");
+  const apps = pins.map((name) => localApps.find((app) => app.name === name)).filter(Boolean);
+  home.replaceChildren(...apps.map((app) => tile(app, `https://${app.name}.offline.forge/`)));
+  $("pin-hint").hidden = apps.length > 0;
+  const recent = $("recent-apps");
+  const entries = recents.map((name) => localApps.find((app) => app.name === name)).filter(Boolean);
+  recent.hidden = !entries.length;
+  recent.replaceChildren(el("strong", "", "Recent"), ...entries.map((app) =>
+    action(app.label || app.name, `https://${app.name}.offline.forge/`)));
+}
 
 function showPage() {
   const requested = location.hash.slice(1);
@@ -18,7 +46,10 @@ function showPage() {
     if (link.dataset.page === page || (page === "play" && link.dataset.page === "home")) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   });
-  if (window.ForgeStudio && ForgeStudio.syncHome) ForgeStudio.syncHome();
+  if (page === "wallpaper") prepareWalls();
+  if (page === "settings") readDevice();
+  if (page === "apps" && localApps.length && !$("apps").childElementCount) renderApps();
+  if (window.ForgeStudio) ForgeStudio.show(page);
   if (typeof wallPreview !== "undefined" && wallPreview) wallPreview.sync();
   document.title = `Forge · ${page[0].toUpperCase()}${page.slice(1)}`;
   if (page === "computers" && !automaticSearch && !params.has("pair_host")) {
@@ -28,11 +59,12 @@ function showPage() {
 }
 function renderApps() {
   const query = $("app-search").value.trim().toLowerCase();
+  const pins = pinsForHome();
   const matches = localApps.filter((app) => {
-    if (query) return `${app.label} ${app.name} ${app.tagline}`.toLowerCase().includes(query);
-    return !window.ForgeStudio || window.ForgeStudio.matchesCategory(app.name);
+    const text = [app.label, app.name, app.tagline].join(" ").toLowerCase();
+    return text.includes(query) && (!window.ForgeStudio || ForgeStudio.matchesCategory(app, pins));
   });
-  const pins = homePins === null ? localApps.slice(0, 6).map((app) => app.name) : homePins;
+  if (window.ForgeStudio) ForgeStudio.updateCategories(pins);
   $("apps").replaceChildren(...matches.map((app) => {
     const card = el("div", "launcher");
     const pin = el("button", "pin", pins.includes(app.name) ? "★" : "☆");
@@ -42,12 +74,12 @@ function renderApps() {
     pin.addEventListener("click", () => {
       homePins = pins.includes(app.name) ? pins.filter((name) => name !== app.name) : [...pins, app.name];
       try { localStorage.setItem("forge.android.pins", JSON.stringify(homePins)); } catch { /* keep this session */ }
+      renderHomeApps();
       renderApps();
     });
     card.append(tile(app, `https://${app.name}.offline.forge/`), pin);
     return card;
   }));
-  $("home-apps").replaceChildren(...localApps.filter((app) => pins.includes(app.name)).map((app) => tile(app, `https://${app.name}.offline.forge/`)));
   $("app-count").textContent = `${matches.length} of ${localApps.length} apps · saves stay on this device`;
   $("app-empty").hidden = matches.length > 0;
 }
@@ -71,6 +103,28 @@ const params = new URLSearchParams(location.search);
 if (params.get("owner")) $("host").value = params.get("owner");
 let sharing = 0;
 let noun = "phone";
+
+$("remember-recent").checked = rememberRecent;
+$("remember-recent").addEventListener("change", (event) => {
+  rememberRecent = event.target.checked;
+  if (!rememberRecent) recents = [];
+  try {
+    localStorage.setItem("forge.android.remember", rememberRecent ? "yes" : "no");
+    if (!rememberRecent) localStorage.removeItem("forge.android.recent");
+  } catch { /* keep this session */ }
+  renderHomeApps();
+});
+document.addEventListener("click", (event) => {
+  if (!rememberRecent || event.defaultPrevented) return;
+  const link = event.target.closest("a[href]");
+  const app = link && localApps.find((a) => link.hostname === a.name + ".offline.forge");
+  if (!app) return;
+  recents = [app.name, ...recents.filter((name) => name !== app.name)].slice(0, 3);
+  try { localStorage.setItem("forge.android.recent", JSON.stringify(recents)); } catch { /* session only */ }
+  // Let the tapped link finish navigating before replacing the tiles.
+  setTimeout(renderHomeApps, 0);
+});
+window.addEventListener("pageshow", (event) => { if (event.persisted) renderHomeApps(); });
 
 function plain(host) {
   return String(host || "").replace(/^\[|\]$/g, "");
@@ -120,17 +174,42 @@ function card(c) {
   const head = el("header");
   const dot = el("span", "dot");
   head.append(dot, el("h3", "", c.name || c.host), el("small", "", c.name ? c.host : ""));
-  const status = el("p", "muted", "Connecting...");
+  const status = el("p", "muted", "Connecting…");
+  status.setAttribute("role", "status");
   const row = el("div", "row");
   const grid = el("div", "grid");
   box.append(head, status, row, grid);
-  fetch(`/hub.json?${new URLSearchParams({ host: c.host })}`, { cache: "no-store" })
-    .then((r) => r.json())
-    .then((state) => fill(box, c, state, { dot, status, row, grid, head }))
-    .catch(() => {
-      dot.className = "dot away";
-      status.textContent = "Could not ask the computer.";
-    });
+  const check = async () => {
+    dot.className = "dot";
+    status.textContent = "Connecting…";
+    row.replaceChildren();
+    grid.replaceChildren();
+    box.querySelector(".note")?.remove();
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 30000);
+    let state;
+    try {
+      const response = await fetch(`/hub.json?${new URLSearchParams({ host: c.host })}`, {
+        cache: "no-store", signal: controller.signal,
+      });
+      if (!response.ok) throw new Error();
+      state = await response.json();
+      if (!state || (!state.hub && !state.error && !state.signed_out)) throw new Error();
+    } catch {
+      state = { error: "No reply. Check the computer is awake and its phone link is on." };
+    } finally {
+      clearTimeout(deadline);
+    }
+    if (!box.isConnected || sending) return;
+    fill(box, c, state, { dot, status, row, grid, head });
+    if (state.error || state.signed_out) {
+      const retry = el("button", "quiet", "Retry");
+      retry.type = "button";
+      retry.addEventListener("click", check);
+      row.prepend(retry);
+    }
+  };
+  check();
   return box;
 }
 
@@ -139,12 +218,18 @@ function fill(box, c, state, parts) {
   if (state.moved_from && state.host) {
     // the router gave the computer a new address; Forge found it by its certificate
     c.host = state.host;
+    updateQuickLinks();
+    petalCommand(computerList);
     box.dataset.host = c.host;
     head.querySelector("small").textContent = c.name ? c.host : "";
   }
   const hub = state.hub || {};
   const name = hub.computer || c.name;
   if (name) {
+    if (name !== c.name) {
+      c.name = name;
+      updateQuickLinks();
+    }
     head.querySelector("h3").textContent = name;
     head.querySelector("small").textContent = c.host;
   }
@@ -155,7 +240,19 @@ function fill(box, c, state, parts) {
   });
   if (state.signed_out) {
     dot.className = "dot away";
-    status.textContent = `${name || "This computer"} no longer knows this ${noun}. Forget it here and pair again with a new code.`;
+    if (c.owner) {
+      status.textContent = "Sign in again to reconnect this device.";
+      const signIn = el("button", "", "Sign in");
+      signIn.addEventListener("click", () => {
+        $("owner").open = true;
+        $("owner-host").value = c.host;
+        $("owner-pass").value = $("owner-check").value = "";
+        $("owner-user").focus();
+      });
+      row.append(signIn);
+    } else {
+      status.textContent = "Pair this device again using a new code from the computer.";
+    }
     row.append(forget);
     return;
   }
@@ -166,8 +263,8 @@ function fill(box, c, state, parts) {
     return;
   }
   dot.className = "dot on";
-  const may = hub.may || [];
-  const apps = (hub.apps || []).filter((a) => onComputer(a.url, c.host));
+  const may = Array.isArray(hub.may) ? hub.may : [];
+  const apps = Array.isArray(hub.apps) ? hub.apps.filter((a) => a && onComputer(a.url, c.host)) : [];
   const running = apps.filter((a) => a.running).length;
   status.textContent = apps.length
     ? `${running} of ${apps.length} apps running there.`
@@ -176,6 +273,7 @@ function fill(box, c, state, parts) {
   if (c.owner) {
     row.append(action("Relay & Chat", where(c.host, "relay"), false));
     row.append(action("Forge Apps", where(c.host, "apps")));
+    row.append(action("Your network", where(c.host, "settings")));
   } else {
     row.append(action("Open Forge", where(c.host), false));
   }
@@ -186,6 +284,8 @@ function fill(box, c, state, parts) {
       const send = el("button", "", `Send ${sharing === 1 ? "the file" : `${sharing} files`} here`);
       send.type = "button";
       send.addEventListener("click", () => {
+        sending = true;
+        $("refresh-pcs").disabled = true;
         for (const b of document.querySelectorAll(".computer button")) b.disabled = true;
         location.href = `/send?${new URLSearchParams({ host: c.host })}`;
       });
@@ -229,47 +329,72 @@ $("petal-copy").addEventListener("click", () => {
     });
 });
 
-function load() {
+function updateQuickLinks() {
+  const owners = computerList.filter((c) => c.owner);
+  const playLogin = new URLSearchParams(location.search).has("play-login");
+  $("quick-computers").hidden = !owners.length;
+  $("quick-login-form").hidden = $("quick-signin").hidden = owners.length > 0 && !playLogin;
+  if (playLogin) $("quick-signin").open = true;
+  $("quick-home-note").textContent = playLogin ? "Sign in to the computer you want to play on."
+    : owners.length ? "Open Relay, chat or apps on a paired computer."
+    : "Pair in Connect or sign in here for Relay and chat.";
+  $("quick-computers").replaceChildren(
+    ...owners.map((c) => action(`${c.name || c.host} · Relay`, where(c.host, "relay"), false)),
+    ...owners.map((c) => action(`${c.name || c.host} · Apps`, where(c.host, "apps"))),
+  );
+}
+
+function load(refresh = false) {
+  if (sending) return Promise.resolve();
+  const current = ++loadNumber;
+  $("pc-error").hidden = true;
   return fetch("/computers.json", { cache: "no-store" })
     .then((r) => r.json())
     .then((state) => {
+      if (current !== loadNumber || sending) return;
+      if (!Array.isArray(state.computers)) throw new Error();
       sharing = state.sharing || 0;
-      if (sharing || params.has("pair_host")) location.hash = "computers";
-      showShare();
-      const list = $("computers");
-      list.replaceChildren(...state.computers.map(card));
-      petalCommand(state.computers);
-      const qpcs = $("quick-computers");
-      if (qpcs) {
-        const ownerPcs = state.computers.filter((c) => c.owner);
-        qpcs.hidden = !ownerPcs.length;
-        if (ownerPcs.length) {
-          const playLogin = new URLSearchParams(location.search).has("play-login");
-          $("quick-login-form").hidden = !playLogin;
-          $("quick-home-note").textContent = playLogin
-            ? "Sign in to the computer you want to play on."
-            : "Pick a paired computer to see Relay, chat, or use Forge:";
-          qpcs.replaceChildren(
-            ...ownerPcs.map((c) => action(`${c.name || c.host} · Relay`, where(c.host, "relay"), false)),
-            ...ownerPcs.map((c) => action(`${c.name || c.host} · Apps`, where(c.host, "apps"), true)),
-          );
-        } else {
-          $("quick-login-form").hidden = false;
-        }
-      }
-      $("none").hidden = state.computers.length > 0;
-      $("add").open = !state.computers.length || fromLink();
+      if (!refresh && (sharing || params.has("pair_host"))) location.hash = "computers";
+      if (!refresh || sharing) showShare();
+      computerList = state.computers;
+      $("computers").replaceChildren(...computerList.map(card));
+      petalCommand(computerList);
+      updateQuickLinks();
+      $("none").hidden = computerList.length > 0;
+      if (!refresh) $("add").open = !computerList.length || fromLink();
       $("add-title").textContent = state.computers.length ? "Add another computer" : "Add a computer";
       if (!connectScanned && ["host", "check", "code"].every((key) => params.get(`pair_${key}`))) {
         connectScanned = true;
         fromLink();
-        if (!$("pair-name").value) $("pair-name").value = "My phone";
+        if (!$("pair-name").value) $("pair-name").value = "My " + noun;
         // one tap to confirm: a link from a message must not pair by itself
         const go = $("pair-form").querySelector("button[type=submit], button:not([type])");
         if (go) { go.scrollIntoView({ block: "center" }); go.focus(); }
       }
+    })
+    .catch(() => {
+      if (current !== loadNumber) return;
+      $("pc-error").textContent = "Couldn’t read your saved computers. Tap Refresh to try again.";
+      $("pc-error").hidden = false;
     });
 }
+
+// A Wi-Fi change and a resume often arrive together. Refresh the saved
+// addresses once, without resubmitting pairing, login or transfer forms.
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  if (document.hidden || sending || !computerList.length) return;
+  refreshTimer = setTimeout(() => {
+    if (!document.hidden && !sending) load(true);
+  }, 600);
+}
+$("refresh-pcs").addEventListener("click", () => {
+  clearTimeout(refreshTimer);
+  load(true);
+});
+window.addEventListener("online", scheduleRefresh);
+navigator.connection?.addEventListener("change", scheduleRefresh);
+document.addEventListener("visibilitychange", scheduleRefresh);
 
 function fromLink() {
   let filled = false;
@@ -380,7 +505,8 @@ window.forgeAnswer = (r) => {
   if (r.resumed) {
     // back from the Visualiser, Wallpaper and widgets, Android's wallpaper screen or its installer
     lookNow();
-    loadWalls();
+    scheduleRefresh();
+    if (wallRequest) loadWalls();
     loadUpdate();
     if (window.ForgeStudio && ForgeStudio.reload) ForgeStudio.reload();
     return;
@@ -390,6 +516,8 @@ window.forgeAnswer = (r) => {
     return;
   }
   if (r.sent !== undefined) {
+    sending = false;
+    $("refresh-pcs").disabled = false;
     sharing = r.ok ? 0 : Math.max(0, sharing - r.sent);
     load().then(() => showShare(r.ok ? r.sent === 1 ? "Sent the file. It is in Forge inbox in the computer's Downloads." : `Sent ${r.sent} files. They are in Forge inbox in the computer's Downloads.` : r.error));
     return;
@@ -400,7 +528,7 @@ window.forgeAnswer = (r) => {
     load();
   } else if (r.ok) {
     for (const k of ["host", "check", "code"]) params.delete(`pair_${k}`);
-    history.replaceState(null, "", `/?${params}`);
+    history.replaceState(null, "", `/?${params}#computers`);
     $("pair-form").reset();
     $("link").value = "";
     $("found").replaceChildren();
@@ -415,8 +543,10 @@ fetch("/apps.json")
   .then((r) => r.json())
   .then((apps) => {
     localApps = apps;
-    renderApps();
-    showPage();
+    renderHomeApps();
+    if (location.hash === "#apps") renderApps();
+  }).catch(() => {
+    $("app-count").textContent = "The app list didn’t load. Reopen Forge to try again.";
   });
 
 function nameThings(tablet) {
@@ -428,7 +558,10 @@ function nameThings(tablet) {
 // How strong this device is (shared/perf/device.json, read through the APK's
 // ForgeAndroid bridge): the computer's phone hub uses the same answer to fold
 // away apps too heavy for it.
-if (window.ForgeDevice) {
+let deviceRequested = false;
+function readDevice() {
+  if (deviceRequested || !window.ForgeDevice) return;
+  deviceRequested = true;
   ForgeDevice.start("/device.json").then((d) => {
     const p = d.profile;
     nameThings(Boolean(p.tablet) || d.form === "tablet");
@@ -445,11 +578,9 @@ if (window.ForgeDevice) {
     const form = (d.registry.forms[d.form] || {}).label || d.form;
     facts.push(/screen$/i.test(form) ? form.toLowerCase() : `${form.toLowerCase()} screen`);
     $("device-facts").textContent = facts.join(", ");
-    showPage();
-  }).catch(() => nameThings(false));
-} else {
-  nameThings(false);
+  }).catch(() => { deviceRequested = false; });
 }
+nameThings(innerWidth >= 760);
 load().then(() => {
   if (fromLink()) $("pair-name").focus();
 });
@@ -547,9 +678,9 @@ function applyLook(t) {
   if (/^walls\/[a-z0-9._-]+\.(jpg|png|webp)$/.test(t.wall || "")) root.setProperty("--wall", `url("/${t.wall}")`);
   root.setProperty("--wall", t.wall === "home-picture" ? 'url("/home-picture")' : /^walls\/[a-z0-9._-]+\.(jpg|png|webp)$/.test(t.wall || "") ? `url("/${t.wall}")` : "none");
   window.FORGE_THEME = t;
-  if (typeof Particles !== "undefined") Particles.apply();
+  if (typeof Particles !== "undefined" && Particles.canvas) Particles.apply();
   if (window.ForgeStudio && ForgeStudio.apply) ForgeStudio.apply();
-  if (typeof walls !== "undefined" && walls.themes.length) showWalls();
+  if (location.hash === "#wallpaper" && walls.themes.length) showWalls();
   if (t.label) $("look-line").textContent = `${t.label} theme. Wallpaper, live wallpaper and widgets.`;
 }
 
@@ -707,17 +838,23 @@ function loadWalls() {
     .catch(() => {});
 }
 
-Promise.all([
-  fetch("/themes.json").then((r) => r.json()),
-  fetch("/visualiser/presets.json").then((r) => r.json()),
-])
-  .then(([themes, looks]) => {
+let wallRequest;
+function prepareWalls() {
+  if (wallRequest) return;
+  wallRequest = Promise.all([
+    fetch("/themes.json").then((r) => r.json()),
+    fetch("/visualiser/presets.json").then((r) => r.json()),
+  ]).then(([themes, looks]) => {
     walls.themes = (Array.isArray(themes) ? themes : []).filter((t) => t && t.id);
     walls.looks = (Array.isArray(looks) ? looks : looks.presets || []).filter((l) => l && l.id);
     showPage();
     loadWalls();
-  })
-  .catch(() => {});
+  }).catch(() => {
+    wallRequest = null;
+    $("walls").hidden = location.hash !== "#wallpaper";
+    $("walls-now").textContent = "Couldn’t load wallpapers. Reopen Walls to retry.";
+  });
+}
 document.querySelectorAll("#walls .tab").forEach((t) =>
   t.addEventListener("click", () => {
     walls.tab = t.dataset.tab;
@@ -817,6 +954,12 @@ loadUpdate();
 
 window.addEventListener("hashchange", () => { showPage(); window.scrollTo(0, 0); });
 $("app-search").addEventListener("input", renderApps);
+$("app-search").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && $("apps").childElementCount === 1) {
+    event.preventDefault();
+    $("apps").querySelector("a.app").click();
+  }
+});
 $("wall-copy").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText($("wall-diagnostics").textContent);
@@ -827,10 +970,14 @@ $("wall-copy").addEventListener("click", async () => {
     $("wall-copy").textContent = document.execCommand("copy") ? "Copied" : "Select and copy the details";
   }
 });
-if (typeof Particles !== "undefined") {
-  Particles.init();
-  Particles.apply();
-}
+document.addEventListener("DOMContentLoaded", () => {
+  if (typeof Particles !== "undefined") {
+    Particles.init();
+    Particles.apply();
+    if (walls.themes.length && location.hash === "#wallpaper") showWalls();
+  }
+  if (location.hash === "#settings") readDevice();
+});
 // Event-driven minute-boundary clock (paused completely when hidden; zero idle polling).
 let clockTimer = 0;
 function scheduleHomeClock() {

@@ -5,39 +5,45 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f1115">
 <title>Forge</title>
+<link rel="stylesheet" href="/forge_android_theme.css">
 <link rel="stylesheet" href="/start.css">
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/stream.css">
+<script defer src="/start.js"></script>
+<script defer src="/device.js"></script>
+<script defer src="/forge_particles.js"></script>
+<script defer src="/studio.js"></script>
+<script defer src="/stream.js"></script>
 </head>
 <body>
 <div class="wallpaper-backdrop" aria-hidden="true"></div>
 <canvas id="particles" aria-hidden="true"></canvas>
 <nav class="workspace-nav" aria-label="Forge workspaces">
   <a class="nav-brand" href="#home" aria-label="Forge home"><img src="/icon.svg" alt="" width="32" height="32"><b>Forge</b></a>
-  <a href="#home" data-page="home"><span aria-hidden="true">⌂</span><span>Home</span></a>
-  <a href="#apps" data-page="apps"><span aria-hidden="true">▦</span><span>Apps</span></a>
-  <a href="#studio" data-page="studio"><span aria-hidden="true">✦</span><span>Studio</span></a>
-  <a href="#wallpaper" data-page="wallpaper"><span aria-hidden="true">◈</span><span>Wallpaper</span></a>
-  <a href="#computers" data-page="computers"><span aria-hidden="true">▣</span><span>Connect</span></a>
-  <a href="#settings" data-page="settings"><span aria-hidden="true">⚙</span><span>Settings</span></a>
+  <a href="#home" data-page="home"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v11h-6v-7H9v7H3Z"/></svg></span><span>Home</span></a>
+  <a href="#apps" data-page="apps"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg></span><span>Apps</span></a>
+  <a href="#studio" data-page="studio"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m4 16 12-12a3 3 0 0 1 4 4L8 20l-5 1zM14 6l4 4M4 16l4 4"/></svg></span><span>Studio</span></a>
+  <a href="#wallpaper" data-page="wallpaper" aria-label="Wallpaper"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM3 19l5-5 3 3 5-6 5 5M8 8v1"/></svg></span><span>Walls</span></a>
+  <a href="#computers" data-page="computers"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M2 4h20v13H2zM12 17v4m-5 0h10"/></svg></span><span>Connect</span></a>
+  <a href="#settings" data-page="settings"><span aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 6h5m5 0h8M3 12h11m5 0h2M3 18h2m5 0h11M8 4h5v4H8zM14 10h5v4h-5zM5 16h5v4H5z"/></svg></span><span>Settings</span></a>
 </nav>
 <main>
-  <div class="home-bento" id="home-bento" data-pane="home">
+  <div class="home-bento" id="home-bento" data-pane="home" hidden>
     <header class="hero" id="hero" data-home-sec="hero">
       <div class="hero-top"><img src="/icon.svg" alt="" width="34" height="34"><span class="brand">Forge</span><span class="chip" id="hero-version"></span></div>
       <time id="home-clock" class="home-clock" aria-label="Time"></time><p id="home-date"></p>
       <h1 id="greet">Hello</h1>
-      <p id="hero-line">Make yourself at home.</p>
+      <p id="hero-line"></p>
       <div class="adaptive-pill-row">
         <a class="hw-pill" id="home-hw-pill" href="#settings"><b>Adaptive</b> <span>Checking device…</span></a>
-        <a class="hw-pill" href="#studio"><b>Studio</b> <span>Widget maker &amp; layout</span></a>
+        <a class="hw-pill" href="#studio"><b>Studio</b></a>
       </div>
       <a class="offer" id="offer" href="#settings" hidden><span id="offer-line"></span><b>Update</b></a>
     </header>
 
     <a class="stream-home span-all" href="#play" aria-label="Remote play">
       <span class="stream-mark" aria-hidden="true">✦</span>
-      <span><strong id="home-play-title">Remote play</strong><small>Your PC games over Forge Link. Wherever you are.</small></span><b aria-hidden="true">Play ↗</b>
+      <span><strong id="home-play-title">Remote play</strong><small>Stream games from your PC</small></span><b aria-hidden="true">Play ↗</b>
     </a>
 
     <section class="card media-home-card" id="home-media-card" data-home-sec="media">
@@ -45,8 +51,8 @@
         <h2>Now playing &amp; queue</h2>
         <a class="button quiet mini-btn" href="https://music.offline.forge/">Music</a>
       </div>
-      <div class="media-home-title" id="home-media-title">Ready for music, podcasts, radio or YouTube</div>
-      <p class="muted" id="home-media-sub">Open Music, Media or YouTube below — widgets update automatically.</p>
+      <div class="media-home-title" id="home-media-title">Nothing playing yet</div>
+      <p class="muted" id="home-media-sub">Choose music, a podcast or live radio.</p>
       <p class="note" id="home-media-next" hidden></p>
       <div class="media-transport-row">
         <button type="button" class="quiet" data-home-mkey="prev" aria-label="Previous">⏮</button>
@@ -74,26 +80,31 @@
     </section>
 
     <section class="card owner-quick span-all" id="quick-login-home" data-home-sec="relay">
-      <h2>Connect to your computers</h2>
+      <div class="section-head"><h2>Your computers</h2><a class="button quiet" href="#computers">Manage</a></div>
       <p class="note" id="quick-home-note">Sign in once to see running jobs, control Relay, chat, and open Forge apps at home or away over Forge Link.</p>
       <div id="quick-computers" class="row" hidden></div>
-      <form id="quick-login-form" autocomplete="on">
-        <label>Computer address (Wi-Fi or Forge Link) <input id="quick-host" placeholder="192.168.1.20" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
-        <label>Check code (first time on Wi-Fi) <input id="quick-check" placeholder="ABCD-EFGH-JKLM-NPQR" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
-        <label>Username <input id="quick-user" placeholder="Username" autocapitalize="off" autocomplete="username" spellcheck="false" required></label>
-        <label>Password <input id="quick-pass" type="password" placeholder="Password" autocomplete="current-password" required></label>
-        <div class="row" style="width:100%">
-          <button type="submit" id="quick-go">Sign in &amp; open Relay</button>
-          <button type="button" class="quiet" id="quick-scan">Find on Wi-Fi</button>
-        </div>
-      </form>
-      <p class="note">Shown on your computer in Devices, Phones or Relay Settings. Checked before your password is sent; leave blank if already trusted.</p>
-      <p class="err" id="quick-error" role="alert" hidden></p>
+      <details id="quick-signin">
+        <summary>Sign in to a computer</summary>
+        <p class="note">Supported computers remember this device until you sign out. Open a computer, then Settings, to see your Petal network.</p>
+        <form id="quick-login-form" autocomplete="on">
+          <label>Computer address (Wi-Fi or Forge Link) <input id="quick-host" placeholder="192.168.1.20" inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
+          <label>Check code (first time on Wi-Fi) <input id="quick-check" placeholder="ABCD-EFGH-JKLM-NPQR" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+          <label>Username <input id="quick-user" placeholder="Username" autocapitalize="off" autocomplete="username" spellcheck="false" required></label>
+          <label>Password <input id="quick-pass" type="password" placeholder="Password" autocomplete="current-password" required></label>
+          <div class="row" style="width:100%">
+            <button type="submit" id="quick-go">Sign in &amp; open Relay</button>
+            <button type="button" class="quiet" id="quick-scan">Find on Wi-Fi</button>
+          </div>
+        </form>
+        <p class="note">Shown on your computer in Devices, Phones or Relay Settings. Checked before your password is sent; leave blank if already trusted.</p>
+        <p class="err" id="quick-error" role="alert" hidden></p>
+      </details>
     </section>
 
     <section class="home-apps span-all" data-home-sec="pins">
-      <div class="section-head"><h2>Your space</h2><a class="button quiet" href="#apps">All apps</a></div>
-      <p class="note">Pin your favourites from Apps. Everything here runs on this device.</p>
+      <div class="section-head"><h2>Quick launch</h2><a class="button quiet" href="#apps">All apps</a></div>
+      <div id="recent-apps" hidden></div>
+      <p class="note" id="pin-hint" hidden>Tap a star in Apps to pin a favourite here.</p>
       <div id="home-apps" class="grid"></div>
     </section>
 
@@ -394,7 +405,7 @@
     <details class="diagnostics"><summary>Wallpaper check</summary><p class="note">These details stay on this device. They distinguish an Android picker problem from paused motion.</p><pre id="wall-diagnostics"></pre><button type="button" class="quiet" id="wall-copy">Copy details</button></details>
   </section>
 
-  <section class="card" id="widgets" data-pane="wallpaper">
+  <section class="card" id="widgets" data-pane="wallpaper" hidden>
     <div class="section-head">
       <h2>Preset widgets</h2>
       <a class="button" href="#studio">Open Widget Maker</a>
@@ -418,8 +429,9 @@
   </section>
 
   <div class="cols">
-    <div class="main" data-pane="computers">
-      <h2>Your computers</h2>
+    <div class="main" data-pane="computers" hidden>
+      <div class="section-head"><h2>Your computers</h2><button class="quiet" type="button" id="refresh-pcs">Refresh</button></div>
+      <p id="pc-error" role="alert" class="err" hidden></p>
       <div id="computers" class="computers"></div>
       <p class="muted" id="none" hidden>No computer paired yet. Add one below—Forge Link keeps it reachable at home and away without Tailscale.</p>
 
@@ -446,7 +458,7 @@
 
       <details class="card" id="owner" open>
         <summary>Sign in with your Forge account (Wi-Fi or Forge Link)</summary>
-        <p>Sign in with your Forge username and password. Your paired computers are added automatically with Forge Link enabled so you can switch between them with one tap.</p>
+        <p>Supported computers remember this device until you sign out. Open a connected computer and go to Settings to see paired Petal computers and manage trusted phones.</p>
         <form id="owner-signin-form" autocomplete="on">
           <label>Address <input id="owner-host" placeholder="192.168.1.20" autocapitalize="off" autocomplete="off" spellcheck="false" required></label>
           <label>Check code (first time on Wi-Fi) <input id="owner-check" placeholder="ABCD-EFGH-JKLM-NPQR" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
@@ -472,8 +484,9 @@
       <section id="local" data-pane="apps" hidden>
         <div class="page-heading"><p class="eyebrow">Your tools, wherever you are</p><h1>Apps</h1></div>
         <label class="app-search"><span>Find an app</span><input id="app-search" type="search" placeholder="Search your apps" autocomplete="off"></label>
-        <div class="app-cat-bar" id="app-cat-bar" role="tablist" aria-label="App categories">
+        <div class="app-cat-bar" id="app-cat-bar" role="group" aria-label="App categories">
           <button type="button" class="cat-chip on" data-cat="all">All</button>
+          <button type="button" class="cat-chip" data-cat="pinned">Pinned</button>
           <button type="button" class="cat-chip" data-cat="media">Media &amp; Music</button>
           <button type="button" class="cat-chip" data-cat="create">Create</button>
           <button type="button" class="cat-chip" data-cat="study">Study &amp; Read</button>
@@ -483,6 +496,12 @@
         <h2>On this <span class="noun">device</span></h2>
         <p class="note">These run with no computer at all. Their saves stay here.</p>
         <div id="apps" class="grid"></div>
+      </section>
+      <section class="card" id="reading" data-pane="settings" hidden>
+        <h2>Text size</h2>
+        <div class="row" id="reading-size" role="group" aria-label="Text size"></div>
+        <p class="note">Applies to Forge menus and app cards. You can also change this in Studio.</p>
+        <label><input type="checkbox" id="remember-recent"> Show recent apps on Home</label>
       </section>
       <section class="card" id="device" data-pane="settings" hidden>
         <div class="section-head">
@@ -494,7 +513,7 @@
         <div class="hw-specs-grid" id="hw-specs-grid"></div>
         <ul class="adaptive-reasons" id="hw-adaptive-reasons"></ul>
       </section>
-      <details class="card" id="petal" data-pane="settings">
+      <details class="card" id="petal" data-pane="settings" hidden>
         <summary>Help with small jobs (Petal)</summary>
         <p class="note">This <span class="noun">device</span> can take small jobs from your computers through Petal: Claude sessions and a couple of battle bot games at a time. Renders and local AI stay on the computers, which also get any job they have room for.</p>
         <ol class="steps">
@@ -505,7 +524,7 @@
         </ol>
         <a class="button quiet" href="http://127.0.0.1:47323/">Open Petal's page here</a>
       </details>
-      <section class="card" id="about" data-pane="settings">
+      <section class="card" id="about" data-pane="settings" hidden>
         <h2>Forge for Android</h2>
         <p id="about-version">Version ...</p>
         <p class="note" id="update-line" role="status">Not checked for updates yet.</p>
@@ -521,10 +540,6 @@
     </aside>
   </div>
 </main>
-<script src="/device.js"></script>
-<script src="/forge_particles.js"></script>
-<script src="/start.js"></script>
-<script src="/studio.js"></script>
-<script src="/stream.js"></script>
+
 </body>
 </html>

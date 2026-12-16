@@ -47,6 +47,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.ByteArrayInputStream;
@@ -163,7 +164,7 @@ public class Main extends Activity {
     String jobs = jobsPage(getIntent());
     String offline = offlinePage(getIntent());
     String edit = studioEditPage(getIntent());
-    if (jobs != null) web.loadUrl(jobs);
+    if (jobs != null) openJobs(jobs);
     else if (edit != null) web.loadUrl(edit);
     else if (offline != null) web.loadUrl(offline);
     else if (saved != null && !saved.getBoolean("forge_page_gone")) web.restoreState(saved);
@@ -180,7 +181,7 @@ public class Main extends Activity {
     String jobs = jobsPage(intent);
     String offline = offlinePage(intent);
     String edit = studioEditPage(intent);
-    if (jobs != null) web.loadUrl(jobs);
+    if (jobs != null) openJobs(jobs);
     else if (edit != null) web.loadUrl(edit);
     else if (offline != null) web.loadUrl(offline);
     else if (pairLink(intent) != null || takeShare(intent)) web.loadUrl(startUrl(intent));
@@ -213,6 +214,12 @@ public class Main extends Activity {
       return startUrl(null) + "#" + pane;
     }
     return null;
+  }
+
+  void openJobs(String url) {
+    JSONObject entry = computerAt(Uri.parse(url));
+    if (entry != null && entry.optBoolean("owner")) switchComputer(entry, "#relay");
+    else web.loadUrl(url);
   }
 
   /** The Forge jobs widget's tap: that paired computer's Jobs page (no other address). */
@@ -255,6 +262,15 @@ public class Main extends Activity {
     resumeUpdate();
     wallBack();
     answer("{\"resumed\":true}"); // the home page reads the theme and updates again
+    // Cookie reads and widget redraws make several synchronous system calls.
+    // Queue them behind the first draw, and cancel if we leave before it.
+    root.postOnAnimation(afterFirstFrame);
+  }
+
+  final Runnable afterFirstFrame = () -> ticks.post(this::refreshWidgetsIfVisible);
+
+  void refreshWidgetsIfVisible() {
+    if (!Updates.Done.front || Updates.Done.page != this) return;
     // the widget signs in with each computer's token, copied from the WebView's
     // cookie store (where the pairing put it) into this app's own store
     JSONArray list = computers();
@@ -274,6 +290,7 @@ public class Main extends Activity {
   protected void onPause() {
     super.onPause();
     Updates.Done.front = false;
+    root.removeCallbacks(afterFirstFrame);
     ticks.removeCallbacks(tick);
     if (hardwareMonitor != null) hardwareMonitor.detach();
     web.onPause(); // the home page's moving parts rest while Forge is out of sight
@@ -288,6 +305,7 @@ public class Main extends Activity {
   @Override
   public void onConfigurationChanged(Configuration newConfig) {
     super.onConfigurationChanged(newConfig);
+    showBar(web.getUrl());
     if (hardwareMonitor != null) hardwareMonitor.emitIfChanged();
   }
 
@@ -825,8 +843,20 @@ public class Main extends Activity {
       String live = Link.findPinned(candidates, pin);
       if (live == null) live = ensureForgeLinkFor(entry, tok);
       final String chosen = live != null ? live : candidates.get(0);
+      String session = tok;
+      if (live != null && entry.optBoolean("owner")) {
+        try {
+          if (tok.isEmpty() || Link.get(chosen, pin, "/hub/api/state", tok).status == 401) {
+            session = resumeOwner(entry, chosen);
+          }
+        } catch (Link.Failure ignored) {
+          // The hub can still present its ordinary sign-in page.
+        }
+      }
+      final String current = session;
       runOnUiThread(() -> {
-        if (!chosen.equals(curHost) && !tok.isEmpty()) moveComputer(curHost, chosen, tok);
+        if (computer(curHost) == null) return;
+        if (!chosen.equals(curHost) && !current.isEmpty()) moveComputer(curHost, chosen, current);
         web.loadUrl(Link.origin(chosen) + "/" + navHash);
       });
     }, "forge-switch-pc").start();
@@ -881,7 +911,37 @@ public class Main extends Activity {
           final JSONObject targetEntry = item;
           btn.setOnClickListener(v -> switchComputer(targetEntry));
         }
+        btn.setSingleLine(true);
         barSwitch.addView(btn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+      }
+      // Keep Back and Reload reachable with long names or a large system font.
+      // Tablets keep direct switches when there is room for every label.
+      int unbounded = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+      barSwitch.measure(unbounded, unbounded);
+      int width = dp(getResources().getConfiguration().screenWidthDp);
+      if (barSwitch.getMeasuredWidth() + dp(300) > width) {
+        barSwitch.removeAllViews();
+        TextView choose = barButton("PCs ▾", "Switch computer");
+        choose.setSingleLine(true);
+        choose.setPadding(dp(8), 0, dp(8), 0);
+        choose.setOnClickListener(view -> {
+          PopupMenu menu = new PopupMenu(this, view);
+          JSONArray saved = computers();
+          for (int i = 0; i < saved.length(); i++) {
+            JSONObject item = saved.optJSONObject(i);
+            if (item == null) continue;
+            String address = item.optString("host");
+            String label = item.optString("name").trim();
+            menu.getMenu().add(label.isEmpty() ? address : label)
+                .setEnabled(c == null || !address.equals(c.optString("host")))
+                .setOnMenuItemClickListener(selected -> {
+                  switchComputer(item);
+                  return true;
+                });
+          }
+          menu.show();
+        });
+        barSwitch.addView(choose, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
       }
     }
     bar.setVisibility(full == null ? View.VISIBLE : View.GONE);
@@ -1251,7 +1311,9 @@ public class Main extends Activity {
     final String trustedPin = normalized == null ? "" : pinFor(normalized);
     new Thread(() -> {
       try {
-        Link.OwnerLogin ol = Link.login(address, username, password, check, trustedPin);
+        ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(getApplicationContext());
+        Link.OwnerLogin ol = Link.login(address, username, password, check, trustedPin,
+            (pin, challenge) -> DeviceLogin.proof(id, pin, challenge, "enrol", Build.MODEL));
         runOnUiThread(() -> {
           CookieManager cm = CookieManager.getInstance();
           List<String> cookieHosts = new ArrayList<>();
@@ -1297,6 +1359,12 @@ public class Main extends Activity {
                 putComputer(entry);
                 if (mainHost.equals(ol.host) || validHosts.contains(ol.host)
                     || p.optBoolean("self") || pid.equals(primaryId)) savedPrimary = true;
+                // Each trusted PC issues its own cookie after proof of the phone key.
+                // Older hubs still use their shared session across the cluster.
+                if (ol.deviceSession) {
+                  if (usePin.equals(ol.fingerprint)) JobsWidget.keepToken(this, ol.host, ol.token);
+                  continue;
+                }
                 for (String vh : validHosts) {
                   if (!cookieHosts.contains(vh)) cookieHosts.add(vh);
                   JobsWidget.keepToken(this, vh, ol.token);
@@ -1338,7 +1406,8 @@ public class Main extends Activity {
                   if (pe == null) continue;
                   String ph = pe.optString("host");
                   String pp = pe.optString("pin");
-                  if (!ph.isEmpty() && !ph.equals(ol.host) && !pp.isEmpty()) {
+                  if (!ph.isEmpty() && !ph.equals(ol.host) && !pp.isEmpty()
+                      && pe.optBoolean("owner") && cookieHosts.contains(ph)) {
                     pairForgeLinkAsync(ph, pp, ol.token, Build.MODEL);
                   }
                 }
@@ -1359,11 +1428,6 @@ public class Main extends Activity {
     final List<String> allHosts = new ArrayList<>();
     allHosts.add(host);
     if (existing != null) {
-      String lp = existing.optString("link_peer");
-      if (!lp.isEmpty()) {
-        ForgeLink.PeerTunnel t = ForgeLink.activeTunnel(lp);
-        if (t != null) t.close();
-      }
       String primary = existing.optString("host");
       if (!primary.isEmpty() && !allHosts.contains(primary)) allHosts.add(primary);
       JSONArray alts = existing.optJSONArray("alts");
@@ -1378,9 +1442,19 @@ public class Main extends Activity {
     if (pin.isEmpty()) return;
     new Thread(() -> {
       try {
-        if (!token.isEmpty()) Link.signOut(host, pin, token);
+        String current = token;
+        if (existing != null && existing.optBoolean("owner")
+            && (token.isEmpty() || Link.get(host, pin, "/hub/api/state", token).status == 401)) {
+          current = DeviceLogin.resume(ForgeLinkService.loadOrCreateIdentity(getApplicationContext()), host, pin);
+        }
+        if (!current.isEmpty()) Link.signOut(host, pin, current);
       } catch (Link.Failure f) {
-        // the computer is away: it still lists this device until Forget there
+        // The computer is away. Forget there still works from another signed-in device.
+      }
+      // Keep a live tunnel until the sign-out request has used it.
+      if (existing != null && !existing.optString("link_peer").isEmpty()) {
+        ForgeLink.PeerTunnel tunnel = ForgeLink.activeTunnel(existing.optString("link_peer"));
+        if (tunnel != null) tunnel.close();
       }
       runOnUiThread(() -> {
         for (String h : allHosts) {
@@ -1493,6 +1567,23 @@ public class Main extends Activity {
     return json(body);
   }
 
+  /** Only the native client can answer a saved owner's challenge, over pinned TLS. */
+  String resumeOwner(JSONObject entry, String host) throws Link.Failure {
+    if (!entry.optBoolean("owner")) return "";
+    String pin = entry.optString("pin");
+    ForgeLink.Identity id = ForgeLinkService.loadOrCreateIdentity(getApplicationContext());
+    String fresh = DeviceLogin.resume(id, host, pin);
+    if (fresh.isEmpty()) return "";
+    JSONObject saved = computer(entry.optString("host"));
+    if (saved == null || !saved.optBoolean("owner") || !pin.equals(saved.optString("pin"))) return "";
+    CookieManager cm = CookieManager.getInstance();
+    cm.setCookie(Link.origin(host), Link.COOKIE + "=" + fresh
+        + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000");
+    cm.flush();
+    JobsWidget.keepToken(this, host, fresh);
+    return fresh;
+  }
+
   /** One paired computer's view for the start page: its apps, name and what it lets this device do. */
   WebResourceResponse hubJson(String host) {
     // only the start page's own cards may start a look for a moved computer
@@ -1508,10 +1599,13 @@ public class Main extends Activity {
     if (c == null) return "{\"paired\":false}";
     String pin = c.optString("pin"), token = known != null ? known : token(host);
     String head = "{\"paired\":true,\"host\":" + Link.quote(host);
-    if (token.isEmpty()) return head + ",\"signed_out\":true}";
     try {
-      Link.Reply r = Link.get(host, pin, "/hub/api/apps", token);
-      if (r.status == 401) return head + ",\"signed_out\":true}";
+      Link.Reply r = token.isEmpty() ? null : Link.get(host, pin, "/hub/api/apps", token);
+      if ((r == null || r.status == 401) && startShown && c.optBoolean("owner")) {
+        token = resumeOwner(c, host);
+        if (!token.isEmpty()) r = Link.get(host, pin, "/hub/api/apps", token);
+      }
+      if (r == null || r.status == 401) return head + ",\"signed_out\":true}";
       if (r.status != 200) return head + ",\"error\":" + Link.quote(Link.said(r)) + "}";
       try { // the computer's own name and what its owner lets this device do, kept for offline use
         JSONObject hub = new JSONObject(r.body);
@@ -1896,7 +1990,8 @@ public class Main extends Activity {
           JSONObject targetPc = computer(host);
           JSONArray targetAlts = targetPc != null ? targetPc.optJSONArray("alts") : null;
           boolean hasForgeLink = targetPc != null && !targetPc.optString("link_peer").isEmpty();
-          if ((targetAlts != null && targetAlts.length() > 1) || hasForgeLink) {
+          if ((targetAlts != null && targetAlts.length() > 0) || hasForgeLink
+              || (targetPc != null && targetPc.optBoolean("owner"))) {
             switchComputer(targetPc, hash);
           } else {
             view.loadUrl(Link.origin(host) + "/" + hash);
@@ -1915,6 +2010,19 @@ public class Main extends Activity {
           view.loadUrl("https://" + host.toLowerCase() + ":" + HUB_PORT + "/");
         }
         return true;
+      }
+      // A switch from a saved owner hub gets the same pinned login as the native bar.
+      if (request.isForMainFrame() && uri.getPort() == HUB_PORT && "/".equals(uri.getPath())
+          && uri.getQuery() == null && view.getUrl() != null) {
+        Uri from = Uri.parse(view.getUrl());
+        JSONObject current = computerAt(from), target = computerAt(uri);
+        if (from.getPort() == HUB_PORT && current != null && current.optBoolean("owner")
+            && target != null && target.optBoolean("owner")
+            && !current.optString("pin").equals(target.optString("pin"))) {
+          String section = uri.getFragment();
+          switchComputer(target, section != null && section.matches("[a-z]{1,12}") ? "#" + section : "#relay");
+          return true;
+        }
       }
       if (computerAt(uri) != null && onStart(view) && request.isForMainFrame()) {
         // From the start page the computer's cookie (SameSite=Strict) would not

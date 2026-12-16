@@ -2,6 +2,23 @@
 
 A small Android app for Forge, the desktop tool hub. One WebView.
 
+**0.31 — Quick launch and three more offline apps**
+
+- Pin an app with its star in **Apps**. Home puts Quick launch near the top
+  by default and keeps any layout you set in Studio. **Pinned** shows your
+  favourites. Press Enter to open a single search result.
+- **Settings → Text size** offers four sizes for menus and app cards. The
+  optional recent apps row stays on this device. Turning it off clears it.
+- The 26 local apps now include **Convert images** (rotate, resize and save
+  a copy), **Pixel art** (draw, fill, undo and export a PNG) and **Typing**
+  (words and code with separate best speeds). These three need no computer.
+- **Connect** rechecks saved PCs on resume and network changes. Try **Retry**
+  on one PC or **Refresh** for all. On a supported, updated PC, sign in once
+  as owner after verifying its check code to trust this phone. Open **Your
+  network** to manage trusted phones. Limited pairings keep their permissions.
+- To update, open **Settings → Check for updates**, then install the signed
+  update over your current copy. Keep the app installed to retain local data.
+
 **0.28 — Forge Link (no Tailscale needed) & clean device names:** Forge now
  includes its own end-to-end encrypted peer-to-peer connection layer (**Forge
  Link**): direct on Wi-Fi, NAT hole-punched UDP away from home (designed for

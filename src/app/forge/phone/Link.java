@@ -86,13 +86,15 @@ public final class Link {
     public final String token;
     public final String computer;
     public final String peersJson;
+    public final boolean deviceSession;
 
-    OwnerLogin(String host, String fingerprint, String token, String computer, String peersJson) {
+    OwnerLogin(String host, String fingerprint, String token, String computer, String peersJson, boolean deviceSession) {
       this.host = host;
       this.fingerprint = fingerprint;
       this.token = token;
       this.computer = computer;
       this.peersJson = peersJson;
+      this.deviceSession = deviceSession;
     }
   }
 
@@ -685,6 +687,15 @@ public final class Link {
    */
   public static OwnerLogin login(String address, String username, String password,
       String check, String trustedFingerprint) throws Failure {
+    return login(address, username, password, check, trustedFingerprint, null);
+  }
+
+  interface OwnerProof {
+    String sign(String pin, String challenge);
+  }
+
+  static OwnerLogin login(String address, String username, String password,
+      String check, String trustedFingerprint, OwnerProof proof) throws Failure {
     String host = ownerAddress(address);
     if (host == null) {
       throw new Failure("Enter your computer's Wi-Fi address, Forge Link address, or optional .ts.net name.");
@@ -699,7 +710,9 @@ public final class Link {
     if (!"owner".equals(field(boot.body, "mode"))) {
       throw new Failure("That computer is not running owner sign-in mode.");
     }
-    String body = "{\"username\":" + quote(username.trim()) + ",\"password\":" + quote(password) + "}";
+    boolean remember = proof != null && "p256-v1".equals(field(boot.body, "device_login"));
+    String device = remember ? ",\"device\":" + proof.sign(fp, pre) : "";
+    String body = "{\"username\":" + quote(username.trim()) + ",\"password\":" + quote(password) + device + "}";
     Reply r = request("POST", host, fp, "/hub/api/login", PREAUTH + "=" + pre, pre, body);
     String token = r.cookie(COOKIE);
     if (r.status != 200 || token.isEmpty()) throw new Failure(said(r));
@@ -711,7 +724,8 @@ public final class Link {
     } catch (Failure ignored) {
       // single computer works even if peers endpoint is unavailable
     }
-    return new OwnerLogin(host, fp, token, comp == null ? "" : comp, peersJson);
+    return new OwnerLogin(host, fp, token, comp == null ? "" : comp, peersJson,
+        remember && "p256-v1".equals(field(r.body, "device_login")));
   }
 
   /**

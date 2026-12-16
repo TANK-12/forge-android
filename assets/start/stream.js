@@ -38,7 +38,7 @@
         byId("play").classList.remove("stream-ready");
         byId("stream-setup-details").open = true;
         byId("stream-pc-name").textContent = "Your PC";
-        byId("stream-status").textContent = "Connect your PC to bring your game library here.";
+        byId("stream-status").textContent = "Sign in to your PC to see your game library.";
         return;
       }
       chosen = computer.host; select.value = chosen;
@@ -50,6 +50,7 @@
         chosen = state.host;
         const selected = Array.from(select.options).find((item) => item.value === chosen);
         if (selected) select.value = chosen;
+        else if (select.selectedIndex >= 0) select.options[select.selectedIndex].value = chosen;
       }
       byId("stream-install").hidden = !!state.installed;
       if (state.error) throw new Error(state.error);
@@ -108,6 +109,8 @@
     history.replaceState(null, "", "/?play-login=1#home");
     showPage();
     byId("quick-login-home").hidden = false;
+    byId("quick-signin").hidden = false;
+    byId("quick-signin").open = true;
     byId("quick-login-form").hidden = false;
     byId("quick-go").textContent = "Sign in & return to Play";
     byId("quick-home-note").textContent = "Sign in to the computer you want to play on.";

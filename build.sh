@@ -93,7 +93,10 @@ for meta in sorted(offline.glob("*/forge_phone.json")):
             kept.parent.mkdir(parents=True, exist_ok=True)
             path.replace(kept)
         shutil.rmtree(www / mount.strip("/"))
-    apps.append(json.loads(meta.read_text()) | {"name": name})
+    item = json.loads(meta.read_text()) | {"name": name}
+    if entry.get("category"):
+        item["category"] = entry["category"]
+    apps.append(item)
 (assets / "start" / "apps.json").write_text(json.dumps(apps))
 print("bundled:", ", ".join(a["name"] for a in apps))
 PY

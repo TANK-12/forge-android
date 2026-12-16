@@ -82,7 +82,7 @@
       accent_override: "",
       bg_override: "",
       pause_below_pct: 15,
-      home_sections: ["hero", "media", "media_shelf", "relay", "pins", "features", "hardware"],
+      home_sections: ["hero", "pins", "media", "relay", "media_shelf", "features", "hardware"],
     },
     media: { title: "", sub: "", source: "", playing: false, queue: [] },
     pin_supported: true,
@@ -116,7 +116,14 @@
     } catch { /* headless fallback */ }
     return out;
   }
-  const glFacts = detectWebGlDetails();
+  let glFacts;
+  let makerReady = false;
+  function prepareMaker() {
+    if (makerReady) return;
+    makerReady = true;
+    syncMakerInputs();
+    syncCustomiserInputs();
+  }
 
   // Apply App Customisation + Hardware/Battery Adaptive Rules to the live DOM
   function applyCustomAndHardware() {
@@ -181,7 +188,7 @@
     }
 
     // Scale or pause background particles based on battery, visibility & hardware
-    if (window.FORGE_THEME && typeof Particles !== "undefined") {
+    if (window.FORGE_THEME && typeof Particles !== "undefined" && Particles.canvas) {
       const hidden = document.hidden;
       const baseFps = ad.target_fps !== undefined ? ad.target_fps : 30;
       window.FORGE_THEME.animations = !hidden && !effectiveSaver && baseFps > 0;
@@ -194,6 +201,9 @@
 
     applyHomeSectionOrder();
     renderHardwareInspector();
+    for (const button of $("reading-size").children) {
+      button.setAttribute("aria-pressed", String(button.value === (cfg.font_scale || "normal")));
+    }
   }
 
   function applyHomeSectionOrder() {
@@ -205,6 +215,7 @@
     const knownPage = Array.from(document.querySelectorAll("[data-pane]"))
       .some((pane) => pane.dataset.pane === req);
     const onHome = !knownPage || req === "home";
+    if (onHome && new URLSearchParams(location.search).has("play-login")) enabled.add("relay");
     bento.hidden = !onHome;
     for (const [key] of HOME_SECTION_LABELS) {
       const sec = document.querySelector(`[data-home-sec="${key}"]`);
@@ -245,7 +256,7 @@
     if (homeGlance) {
       const reasonLine = Array.isArray(ad.reasons) && ad.reasons.length
         ? ad.reasons.join(" · ")
-        : `${hw.memory_gb || "—"} GB RAM · ${hw.cores || navigator.hardwareConcurrency || "—"} cores · ${glFacts.webgl2 ? "WebGL 2" : "2D canvas"}`;
+        : `${hw.memory_gb || "—"} GB RAM · ${hw.cores || navigator.hardwareConcurrency || "—"} cores · ${gpu.gles ? "GLES " + gpu.gles : "Adaptive graphics"}`;
       homeGlance.textContent = reasonLine;
     }
 
@@ -275,7 +286,8 @@
     }
 
     const grid = $("hw-specs-grid");
-    if (!grid) return;
+    if (!grid || location.hash !== "#settings") return;
+    if (!glFacts) glFacts = detectWebGlDetails();
     if (grid.parentElement && grid.parentElement.id === "device") {
       const det = document.createElement("details");
       det.className = "hw-details";
@@ -328,9 +340,9 @@
     const subEl = $("home-media-sub");
     const nextEl = $("home-media-next");
     if (!titleEl) return;
-    titleEl.textContent = m.title || "Ready for music, podcasts, radio or YouTube";
+    titleEl.textContent = m.title || "Nothing playing yet";
     subEl.textContent = [m.sub, m.source, m.playing ? "Playing" : ""].filter(Boolean).join(" · ")
-      || "Open Music, Media or YouTube below — widgets update automatically.";
+      || "Choose music, a podcast or live radio.";
     const q = Array.isArray(m.queue) ? m.queue : [];
     const nu = m.next_up || q[0];
     if (nextEl) {
@@ -827,14 +839,17 @@
         });
         if (hr.ok) {
           const hp = await hr.json();
-          if (hp && typeof hp === "object") lastHardware = hp;
+          if (hp && typeof hp === "object" && !lastHardware?.adaptive) {
+            lastHardware = hp;
+            if (hp.tablet !== undefined) nameThings(Boolean(hp.tablet));
+          }
         }
       } catch { /* browser fixture */ }
     }
 
     renderHomeMedia();
-    syncMakerInputs();
-    syncCustomiserInputs();
+    makerReady = false;
+    if (location.hash === "#studio") prepareMaker();
     applyCustomAndHardware();
   }
 
@@ -981,60 +996,51 @@
       });
     });
 
-    // App category filter bar (with live counts like Wallpapers Simple mode)
-    const catBar = $("app-cat-bar");
-    function updateCategoryCounts() {
-      if (!catBar || typeof localApps === "undefined" || !Array.isArray(localApps) || !localApps.length) return;
-      catBar.querySelectorAll(".cat-chip[data-cat]").forEach((btn) => {
-        const cat = btn.dataset.cat;
-        const count = cat === "all"
-          ? localApps.length
-          : localApps.filter((a) => (APP_CATEGORIES[cat] || []).includes(a.name)).length;
-        let b = btn.querySelector("b");
-        if (!b) {
-          b = document.createElement("b");
-          btn.append(" ", b);
-        }
-        b.textContent = String(count);
-      });
+    for (const option of $("ac-font").options) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "quiet";
+      button.value = option.value;
+      button.textContent = option.textContent.split(" (")[0];
+      button.addEventListener("click", () => saveAppCustom({ font_scale: option.value }));
+      $("reading-size").append(button);
     }
-    if (catBar) {
-      catBar.addEventListener("click", (e) => {
-        const b = e.target.closest("[data-cat]");
-        if (!b) return;
-        activeAppCategory = b.dataset.cat;
-        catBar.querySelectorAll(".cat-chip").forEach((c) => c.classList.toggle("on", c === b));
-        if (typeof renderApps === "function") renderApps();
-      });
-      setTimeout(updateCategoryCounts, 300);
-    }
-
-    window.addEventListener("hashchange", () => {
-      applyHomeSectionOrder();
-      updateCategoryCounts();
+    $("app-cat-bar").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-cat]");
+      if (!button) return;
+      activeAppCategory = button.dataset.cat;
+      renderApps();
     });
     document.addEventListener("visibilitychange", applyCustomAndHardware);
   }
 
-  // Expose filter helper for start.js's renderApps()
+  function matches(app, cat, pins) {
+    if (cat === "all") return true;
+    if (cat === "pinned") return pins.includes(app.name);
+    return app.category ? app.category === cat : (APP_CATEGORIES[cat] || []).includes(app.name);
+  }
+
   window.ForgeStudio = {
-    matchesCategory(appName) {
-      const catBar = $("app-cat-bar");
-      if (catBar && typeof localApps !== "undefined" && Array.isArray(localApps) && localApps.length && !catBar.querySelector("b")) {
-        catBar.querySelectorAll(".cat-chip[data-cat]").forEach((btn) => {
-          const cat = btn.dataset.cat;
-          const count = cat === "all"
-            ? localApps.length
-            : localApps.filter((a) => (APP_CATEGORIES[cat] || []).includes(a.name)).length;
-          const b = document.createElement("b");
-          b.textContent = String(count);
-          btn.append(" ", b);
-        });
+    matchesCategory: (app, pins) => matches(app, activeAppCategory, pins),
+    updateCategories(pins) {
+      for (const button of $("app-cat-bar").querySelectorAll("[data-cat]")) {
+        const cat = button.dataset.cat;
+        const active = cat === activeAppCategory;
+        button.classList.toggle("on", active);
+        button.setAttribute("aria-pressed", String(active));
+        let number = button.querySelector("b");
+        if (!number) {
+          number = document.createElement("b");
+          button.append(" ", number);
+        }
+        number.textContent = String(localApps.filter((app) => matches(app, cat, pins)).length);
       }
-      if (activeAppCategory === "all") return true;
-      return (APP_CATEGORIES[activeAppCategory] || []).includes(appName);
     },
-    syncHome: applyHomeSectionOrder,
+    show(page) {
+      applyHomeSectionOrder();
+      if (page === "studio") prepareMaker();
+      if (page === "settings") renderHardwareInspector();
+    },
     apply: applyCustomAndHardware,
     onHardware(prof) {
       lastHardware = prof || {};
@@ -1052,13 +1058,9 @@
     applyCustomAndHardware();
   };
 
-  // Initial read from ForgeAndroid.profile() if running inside the APK
-  try {
-    if (window.ForgeAndroid && typeof window.ForgeAndroid.profile === "function") {
-      lastHardware = JSON.parse(window.ForgeAndroid.profile()) || {};
-    }
-  } catch { lastHardware = {}; }
-
+  // The full profile arrives asynchronously via /forge-hardware.json or
+  // Monitor. Avoid a second, synchronous device probe before first paint.
   wireStudioEvents();
+  if (location.hash === "#apps" && localApps.length) renderApps();
   loadStudio();
 })();

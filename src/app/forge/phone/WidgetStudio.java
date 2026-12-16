@@ -321,7 +321,7 @@ public final class WidgetStudio {
           .put("bg_override", "")
           .put("pause_below_pct", 15)
           .put("home_sections", new JSONArray(
-              "[\"hero\",\"media\",\"relay\",\"pins\",\"media_shelf\",\"features\",\"hardware\"]"));
+              "[\"hero\",\"pins\",\"media\",\"relay\",\"media_shelf\",\"features\",\"hardware\"]"));
     } catch (JSONException ignored) {
     }
     return o;

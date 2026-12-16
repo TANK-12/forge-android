@@ -2,10 +2,10 @@
    Unified on shared/forge_android_theme.css (Wallpapers Simple-mode language). */
 
 /* Typography & density customisation (preserved from Studio Customise) */
-html.font-compact body { font-size: 14.5px; }
-html.font-normal body { font-size: 15.5px; }
-html.font-large body { font-size: 17.5px; }
-html.font-xl body { font-size: 19.5px; }
+html.font-compact { font-size: 16px; }
+html.font-normal { font-size: 18px; }
+html.font-large { font-size: 20px; }
+html.font-xl { font-size: 22px; }
 
 html.density-compact { --pad-card: 12px 14px; }
 html.corners-sharp { --radius-card: 10px; --radius-btn: 8px; }
@@ -145,8 +145,10 @@ html.apps-cols-4 #apps, html.apps-cols-4 #home-apps { grid-template-columns: rep
 html.apps-cols-list #apps { grid-template-columns: minmax(0, 1fr); }
 html.apps-cols-list #apps .app {
   min-height: 68px;
-  flex-direction: row;
+  display: grid;
+  grid-template-areas: "icon title" "icon line";
   align-items: center;
+  padding-right: 56px;
 }
 
 /* Home adaptive status chips (Wallpapers chip-pill style) & bento multi-pane layout */
@@ -164,7 +166,8 @@ html.apps-cols-list #apps .app {
   padding: 6px 13px;
   min-height: 36px;
   border-radius: var(--ft-r-pill);
-  font-size: 13px;
+  font-size: .8rem;
+  flex-wrap: wrap;
   font-weight: 600;
   background: var(--ft-panel-2);
   border: 1px solid var(--ft-border);
@@ -209,13 +212,14 @@ main:has(#about:not([hidden])) {
 }
 #settings-page-head { order: 0; margin-bottom: 0; }
 #about { order: 1; }
-#device { order: 2; }
-#petal { order: 3; margin: 0; }
+#reading { order: 2; }
+#device { order: 3; }
+#petal { order: 4; margin: 0; }
 
-/* Hide leaked password/check-code help note on Home when already signed in */
-#quick-login-home:has(#quick-login-form[hidden]) > #quick-login-form + p.note {
-  display: none;
-}
+#reading-size { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 8px; }
+#reading-size button[aria-pressed="true"] { background: var(--ft-accent); color: var(--ft-on-accent); }
+#reading label { display: flex; align-items: center; gap: 10px; min-height: 48px; }
+#reading input { width: 22px; height: 22px; min-height: 0; flex: none; accent-color: var(--ft-accent); }
 
 /* Compact phone landscape hero so both cards sit cleanly above fold */
 @media (min-width: 560px) and (max-height: 479px) {
@@ -239,12 +243,10 @@ main:has(#about:not([hidden])) {
 }
 .media-home-top h2 { margin: 0; }
 .media-home-title {
-  font-size: 17px;
+  font-size: 1rem;
   font-weight: 700;
   color: var(--ft-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .media-transport-row {
   display: flex;
@@ -280,14 +282,10 @@ main:has(#about:not([hidden])) {
   color: var(--ft-text);
   text-decoration: none;
   font-weight: 600;
-  font-size: 13.5px;
-  white-space: nowrap;
-  overflow: hidden;
+  font-size: .88rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
   transition: border-color 0.14s, background-color 0.14s;
-}
-.media-shortcut span {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .media-shortcut:hover {
   border-color: var(--ft-accent);
@@ -613,3 +611,86 @@ input[type="range"].studio-range {
   font-size: 13.5px;
 }
 .adaptive-reasons li { margin: 4px 0; }
+
+/* Quick launch fits above the fold on phones and expands across a tablet. */
+.workspace-nav svg {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.hero {
+  background: radial-gradient(ellipse at top right, var(--ft-accent-soft), transparent 75%), var(--ft-panel);
+}
+#hero-line:empty { display: none; }
+.hero .hero-top { margin-bottom: 10px; padding-bottom: 8px; }
+.hero #hero-line { font-size: .85rem; }
+#quick-signin summary {
+  color: var(--ft-accent);
+  padding: 12px 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+#quick-login-form[hidden] + p { display: none; }
+.home-bento > .stream-home { order: 2; min-width: 0; }
+#recent-apps { display: flex; gap: 8px; align-items: center; overflow-x: auto; margin-bottom: 10px; }
+#recent-apps > * { white-space: nowrap; flex: none; font-size: .84rem; }
+#home-apps { grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr)); }
+#home-apps .app {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 94px;
+  gap: 6px;
+  padding: 11px 6px;
+  text-align: center;
+}
+#home-apps small { display: none; }
+#home-apps strong { font-size: .9rem; line-height: 1.25; }
+.app .icon {
+  background: color-mix(in srgb, var(--accent) 15%, var(--ft-panel));
+  color: var(--accent);
+}
+.computer, .computer header > *, .home-bento > *, .row > * { min-width: 0; overflow-wrap: anywhere; }
+.media-transport-row { flex-wrap: wrap; }
+.media-transport-row button { min-width: 44px; }
+.app-cat-bar .cat-chip { font-size: .85rem; min-height: 44px; }
+.app-cat-bar .cat-chip b { font-size: .8rem; }
+#app-search { font-size: 1rem; }
+#apps .launcher { container-type: inline-size; }
+@container (max-width: 224px) {
+  #apps .launcher .app { display: flex; flex-direction: column; align-items: flex-start; padding: 12px; }
+  #apps .launcher .app strong { max-width: 100%; }
+}
+@container (max-width: 108px) {
+  #apps .launcher .app { padding: 55px 5px 8px; align-items: center; text-align: center; }
+  #apps .launcher .app small { display: none; }
+  #apps .launcher .pin { right: calc(50% - 22px); }
+}
+@media (max-width: 719px) {
+  #home-apps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .home-bento { gap: 12px; }
+  .home-bento .hero { padding: 12px 14px; }
+  .hero .adaptive-pill-row { margin-top: 10px; }
+  .hero .hw-pill { padding: 6px 10px; min-height: 42px; }
+  .hero h1 { margin: 8px 0 3px; }
+  .home-bento > .stream-home { padding: 12px; gap: 9px; }
+  .stream-home .stream-mark { display: none; }
+  .home-bento > .stream-home strong { font-size: 1rem; }
+  .home-bento > .stream-home small { font-size: .85rem; }
+}
+@media (max-width: 380px) {
+  #home-apps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .workspace-nav { gap: 0; }
+}
+@media (max-width: 540px) {
+  html.font-xl:not(.apps-cols-2, .apps-cols-3, .apps-cols-4) #apps,
+  html.font-large:not(.apps-cols-2, .apps-cols-3, .apps-cols-4) #apps {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  html:is(.font-large, .font-xl) #home-apps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

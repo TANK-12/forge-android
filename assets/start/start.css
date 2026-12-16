@@ -1,5 +1,3 @@
-@import url("/forge_android_theme.css");
-
 /* Forge for Android — Start Shell (Wallpapers Simple-mode design language) */
 [hidden] { display: none !important; }
 
@@ -30,7 +28,7 @@ body {
   min-height: 100vh;
   background: var(--ft-bg);
   color: var(--ft-text);
-  font: 15.5px/1.45 var(--ft-font);
+  font: 1rem/1.45 var(--ft-font);
   overscroll-behavior: contain;
 }
 
@@ -74,7 +72,7 @@ h1 {
 }
 
 h2 {
-  font-size: 18px;
+  font-size: 1.1rem;
   font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.25;
@@ -83,7 +81,7 @@ h2 {
 }
 
 h3 {
-  font-size: 16.5px;
+  font-size: 1rem;
   font-weight: 700;
   margin: 0;
   color: var(--ft-text);
@@ -115,7 +113,7 @@ details.card > summary {
   align-items: center;
   justify-content: space-between;
   font-weight: 700;
-  font-size: 16px;
+  font-size: 1rem;
   color: var(--ft-text);
   cursor: pointer;
   list-style: none;
@@ -308,7 +306,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
 
 #home-date {
   margin: 4px 0 0;
-  font-size: 13.5px;
+  font-size: .9rem;
   font-weight: 600;
   color: var(--ft-accent);
 }
@@ -398,7 +396,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
   display: none;
 }
 #local > #app-count {
-  font-size: 13px;
+  font-size: .88rem;
   margin: 0 0 10px;
 }
 #local > #app-count + #app-empty + h2 + p.note {
@@ -443,7 +441,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
 }
 
 .launcher .app {
-  padding-right: 44px;
+  padding-right: 52px;
 }
 
 .icon {
@@ -461,17 +459,16 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
 
 .app strong {
   grid-area: title;
-  font-size: 15px;
+  font-size: 1rem;
   font-weight: 700;
   color: var(--ft-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .app small {
   grid-area: line;
-  font-size: 13px;
+  font-size: .875rem;
   line-height: 1.4;
   color: var(--ft-muted);
   display: -webkit-box;
@@ -485,11 +482,11 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
 /* Sleek monochrome/pink circular star button matching Wallpapers cards */
 .pin {
   position: absolute;
-  right: 8px;
-  top: 8px;
-  width: 34px;
-  height: 34px;
-  min-height: 34px;
+  right: 6px;
+  top: 6px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
   padding: 0;
   border-radius: 50%;
   border: 1px solid var(--ft-border);
@@ -641,7 +638,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
 }
 
 /* ---- Computers / Connect ---- */
-.main[data-pane="computers"] > h2 {
+.main[data-pane="computers"] > .section-head h2 {
   font-size: clamp(22px, 5vw, 28px);
   color: var(--ft-accent);
   margin: 0 0 14px;
@@ -899,7 +896,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
   padding: 4px 1px;
   border-radius: 12px;
   color: var(--ft-muted);
-  font-size: 10.5px;
+  font-size: clamp(11px, 3vw, 13px);
   font-weight: 600;
   letter-spacing: -0.015em;
   text-decoration: none;
@@ -961,7 +958,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
     flex: 1 1 0;
     min-height: 44px;
     padding: 2px 2px;
-    font-size: 9.5px;
+    font-size: 10.5px;
     gap: 1px;
     border-radius: 10px;
   }
@@ -981,7 +978,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
     border-radius: 20px;
     box-shadow: var(--ft-shadow);
   }
-  .workspace-nav > a { flex: 0 0 58px; font-size: 11.5px; }
+  .workspace-nav > a { flex: 0 0 58px; font-size: 13px; }
   .workspace-nav .nav-brand {
     display: flex;
     gap: 5px;
@@ -1009,8 +1006,7 @@ button:disabled { opacity: 0.5; cursor: default; transform: none; filter: none; 
     padding: 12px;
   }
   .launcher .app { padding-right: 12px; }
-  .app strong { font-size: 14.5px; max-width: calc(100% - 36px); }
-  .app small { font-size: 12px; }
+  .app strong { max-width: 100%; }
   .card, .computer { padding: 14px; }
   .wall-actions {
     display: grid;
