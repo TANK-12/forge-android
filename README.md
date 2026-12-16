@@ -2,6 +2,18 @@
 
 A small Android app for Forge, the desktop tool hub. One WebView.
 
+**0.32 — Wallpaper downloads**
+
+- Open **Wallpapers → Packs** to see the space needed for missing files.
+  **Download all** gets every size in the catalogue and skips pictures
+  already saved and verified. Repositories you add separately stay separate.
+- Switch apps while packs download. Forge saves each completed picture,
+  retries a dropped connection and shows the queue when you come back.
+  If the phone stops Forge, reopen Wallpapers to resume pending packs.
+- Cancel one pack or the whole queue to keep what finished. **Resume**
+  continues a partial pack. **Retry** gets just the failed packs.
+  **Remove** asks before deleting pictures from that pack.
+
 **0.31 — Quick launch and three more offline apps**
 
 - Pin an app with its star in **Apps**. Home puts Quick launch near the top
@@ -217,6 +229,22 @@ Forge hand-in (`release/drop.py`).
 `termux/lend.sh` (run in Termux) lends the phone's CPU to a llama.cpp model
 split with the laptop over a TLS pre-shared-key link. It needs Python 3.13 or
 newer in Termux. See the comments at the top of the script.
+
+## Local debugging on Linux
+
+`fetch.sh` runs `lock_adb.sh` after installing platform-tools. Run
+`phone/android/lock_adb.sh` once for an existing kit or after updating it
+outside Forge. Both scripts use `FORGE_ANDROID` (default
+`~/.local/share/forge/android`). Use the usual `sdk/platform-tools/adb` path
+for the emulator, USB and the checks in `phone/tests`. The original executable
+stays under `platform-tools/.forge-local/` with its discovery defaults intact.
+
+The launcher disables wireless discovery and pins the server to localhost.
+It refuses global `-a`, `-H` and `-L`. Device arguments such as
+`shell am start -a` pass through. Settings apply when the server starts.
+If another copy started it earlier, check its owner and stop that server by
+PID when idle. Check `adb server-status` for `mdns_enabled: false` and
+`ss -ltunp` for adb on `127.0.0.1:5037` with no adb UDP listener.
 
 ## Building
 

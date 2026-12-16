@@ -1,12 +1,17 @@
 package app.forge.phone;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.net.ConnectivityManager;
 import android.net.Uri;
 import android.util.Log;
 import app.forge.look.Themes;
+import app.forge.phone.WallpaperPacks.HttpStatusException;
+import app.forge.phone.WallpaperPacks.Pack;
+import app.forge.phone.WallpaperPacks.Picture;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -14,11 +19,10 @@ import java.io.FileOutputStream;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.ConnectException;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.SocketTimeoutException;
 import java.net.URL;
-import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -33,6 +37,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -53,6 +62,7 @@ import org.json.JSONObject;
 final class WallpapersStore {
   private static final String TAG = "ForgeWallpapers";
   private static final String PREFS = "forge_wallpapers_store";
+  private static final String KEY_DOWNLOADS = "pack_downloads";
   private static final String KEY_FAVS = "favourites";
   private static final String KEY_REPOS = "github_repos";
   private static final String KEY_CURRENT = "current_wall";
@@ -87,35 +97,9 @@ final class WallpapersStore {
     return instance;
   }
 
-  static final class JobState {
-    volatile String state = "waiting"; // waiting, downloading, unpacking, done, failed, stopped
-    volatile long done = 0;
-    volatile long total = 0;
-    volatile int saved = 0;
-    volatile String problem = "";
-    volatile long startedAt = System.currentTimeMillis();
-    volatile long lastProgressAt = System.currentTimeMillis();
-    volatile HttpURLConnection activeConn = null;
-    final AtomicBoolean stop = new AtomicBoolean(false);
-    final AtomicBoolean timedOut = new AtomicBoolean(false);
-
-    void touch() {
-      lastProgressAt = System.currentTimeMillis();
-    }
-
-    boolean isActive() {
-      return "waiting".equals(state) || "downloading".equals(state) || "unpacking".equals(state);
-    }
-
-    void abortConn() {
-      HttpURLConnection conn = activeConn;
-      if (conn != null) {
-        try {
-          conn.disconnect();
-        } catch (RuntimeException ignored) {
-        }
-      }
-    }
+  private static final class JobState extends WallpaperPacks.Job {
+    boolean scheduled;
+    boolean restored;
 
     JSONObject toJson() throws JSONException {
       return new JSONObject()
@@ -124,15 +108,6 @@ final class WallpapersStore {
           .put("total", total)
           .put("saved", saved)
           .put("problem", problem);
-    }
-  }
-
-  private static final class HttpStatusException extends IOException {
-    final int code;
-
-    HttpStatusException(int code, String message) {
-      super(message);
-      this.code = code;
     }
   }
 
@@ -174,12 +149,14 @@ final class WallpapersStore {
   private final File rootDir;
   private final File hashCacheFile;
   private final SharedPreferences prefs;
-  private final Map<String, JobState> jobs = new ConcurrentHashMap<>();
+  private final Map<String, JobState> jobs = new LinkedHashMap<>();
+  private final ExecutorService workers = Executors.newFixedThreadPool(2);
+  private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor();
   private final Map<String, String[]> hashCache = new ConcurrentHashMap<>();
   private final Map<String, Set<String>> duplicateAliases = new ConcurrentHashMap<>();
   private volatile boolean hashCacheLoaded = false;
   private volatile boolean hashCacheDirty = false;
-  private volatile JSONObject cachedManifest = null;
+  private volatile Catalogue catalogue;
   private volatile long cloudFetchedAt = 0;
   private volatile String cloudManifestStatus = "unknown"; // ok, missing, offline, unknown
 
@@ -189,6 +166,7 @@ final class WallpapersStore {
     rootDir.mkdirs();
     hashCacheFile = new File(rootDir, ".content_hashes.json");
     prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    restoreDownloads();
   }
 
   File rootDir() {
@@ -884,60 +862,112 @@ final class WallpapersStore {
 
   // --- Cloud Packs & GitHub Repo Importer ------------------------------------
 
-  private JSONObject fetchCloudManifest() {
-    long now = System.currentTimeMillis();
-    if (cachedManifest != null && (now - cloudFetchedAt) < 120_000L) {
-      return cachedManifest;
-    }
-    if ("missing".equals(cloudManifestStatus) && (now - cloudFetchedAt) < 60_000L) {
-      return new JSONObject();
-    }
-    try {
-      byte[] raw = httpGetBytes(CLOUD_MANIFEST, 2 * 1024 * 1024, new AtomicBoolean(false), null);
-      JSONObject doc = new JSONObject(new String(raw, StandardCharsets.UTF_8));
-      if (doc.optJSONArray("sets") != null) {
-        cachedManifest = doc;
-        cloudFetchedAt = now;
-        cloudManifestStatus = "ok";
-        return doc;
+  /** Hold one catalogue for the life of a queue, including while offline. */
+  private static final class Catalogue {
+    final JSONObject manifest;
+    final Map<String, Pack> packs = new LinkedHashMap<>();
+
+    Catalogue(JSONObject source, File root) throws JSONException {
+      manifest = source;
+      JSONArray sets = source.getJSONArray("sets");
+      String base = source.getString("raw_base").replaceAll("/+$", "");
+      if (!isAllowedRemoteHost(base)) throw new JSONException("Unknown wallpaper source");
+      Set<String> folders = new HashSet<>();
+      for (int index = 0; index < sets.length(); index++) {
+        JSONObject set = sets.getJSONObject(index);
+        String id = set.getString("id");
+        String folder = set.optString("folder", id);
+        if (id.isEmpty() || id.equals("*") || !folder.equals(safeFolder(folder))
+            || folder.equals("my-picks") || folder.startsWith("gh-")
+            || !folders.add(folder) || packs.containsKey("cloud:" + id)) {
+          throw new JSONException("Invalid wallpaper folder");
+        }
+        Pack pack = new Pack(new File(root, folder));
+        Set<String> names = new HashSet<>();
+        JSONArray walls = set.getJSONArray("wallpapers");
+        for (int pos = 0; pos < walls.length(); pos++) {
+          JSONObject sizes = walls.getJSONObject(pos).getJSONObject("sizes");
+          Iterator<String> keys = sizes.keys();
+          while (keys.hasNext()) {
+            JSONObject info = sizes.getJSONObject(keys.next());
+            String path = info.getString("path").replaceAll("^/+", "");
+            String name = new File(path).getName();
+            long bytes = info.getLong("bytes");
+            if (!isImageName(name) || name.startsWith(".") || !names.add(name)
+                || bytes < 12 || bytes > MAX_IMAGE_BYTES || path.contains("..")) {
+              throw new JSONException("Invalid wallpaper entry");
+            }
+            pack.add(new Picture(new File(pack.directory, name), base + "/" + path, bytes,
+                info.optInt("width"), info.optInt("height"), info.optString("sha256")));
+          }
+        }
+        if (pack.pictures.isEmpty()) throw new JSONException("Empty wallpaper set");
+        packs.put("cloud:" + id, pack);
       }
-    } catch (HttpStatusException e) {
-      cloudFetchedAt = now;
-      if (e.code == 404) {
-        cloudManifestStatus = "missing";
-      } else {
-        cloudManifestStatus = "offline";
-      }
-      Log.w(TAG, "cloud manifest HTTP " + e.code + ": " + e.getMessage());
-    } catch (Exception e) {
-      cloudManifestStatus = "offline";
-      Log.w(TAG, "cloud manifest fetch skipped: " + e.getMessage());
     }
-    return cachedManifest != null ? cachedManifest : new JSONObject();
   }
 
-  private static List<String[]> cloudSetFiles(JSONObject setObj) {
-    List<String[]> out = new ArrayList<>();
-    JSONArray walls = setObj.optJSONArray("wallpapers");
-    if (walls != null) {
-      for (int i = 0; i < walls.length(); i++) {
-        JSONObject w = walls.optJSONObject(i);
-        if (w == null) continue;
-        JSONObject sizes = w.optJSONObject("sizes");
-        if (sizes == null) continue;
-        Iterator<String> keys = sizes.keys();
-        while (keys.hasNext()) {
-          String szKey = keys.next();
-          JSONObject info = sizes.optJSONObject(szKey);
-          if (info == null) continue;
-          String rel = info.optString("path", "");
-          if (!rel.isEmpty()) {
-            out.add(new String[] {rel, String.valueOf(info.optLong("bytes", 0))});
-          }
+  private synchronized Catalogue fetchCloudManifest() {
+    long now = System.currentTimeMillis();
+    long lifetime = "ok".equals(cloudManifestStatus) ? 120_000L : 15_000L;
+    if (now >= cloudFetchedAt && now - cloudFetchedAt < lifetime) return catalogue;
+    if (catalogue == null) {
+      String saved = app.getSharedPreferences("wallpaper_catalogue", Context.MODE_PRIVATE)
+          .getString("manifest", null);
+      if (saved != null) {
+        try {
+          catalogue = new Catalogue(new JSONObject(saved), rootDir);
+        } catch (JSONException ignored) {
+          // Fetch a fresh catalogue if the saved one is unreadable.
         }
       }
     }
-    return out;
+    if (catalogue != null && activeDownloads() > 0) return catalogue;
+    if (!connected()) {
+      cloudManifestStatus = "offline";
+      return catalogue;
+    }
+    try {
+      byte[] raw = httpGetBytes(CLOUD_MANIFEST, 2 * 1024 * 1024);
+      String text = new String(raw, StandardCharsets.UTF_8);
+      Catalogue fresh = new Catalogue(new JSONObject(text), rootDir);
+      synchronized (jobs) {
+        if (activeDownloads() == 0 || catalogue == null) {
+          catalogue = fresh;
+          app.getSharedPreferences("wallpaper_catalogue", Context.MODE_PRIVATE)
+              .edit().putString("manifest", text).commit();
+        }
+      }
+      cloudManifestStatus = "ok";
+    } catch (IOException | JSONException e) {
+      cloudManifestStatus = e instanceof HttpStatusException && ((HttpStatusException) e).code == 404
+          ? "missing" : "offline";
+      Log.w(TAG, "Could not refresh wallpaper packs", e);
+    }
+    cloudFetchedAt = System.currentTimeMillis();
+    return catalogue;
+  }
+
+  /** Current sets declare byte length and dimensions. Check a digest too when provided. */
+  private static boolean matchesPicture(File file, Picture picture) {
+    try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+      byte[] header = new byte[12];
+      input.readFully(header);
+      if (!hasImageMagic(header)) return false;
+      if ((header[0] & 255) == 255) {
+        input.seek(picture.bytes - 2);
+        if (input.readUnsignedShort() != 0xffd9) return false;
+      }
+    } catch (IOException error) {
+      return false;
+    }
+    BitmapFactory.Options options = new BitmapFactory.Options();
+    options.inJustDecodeBounds = true;
+    BitmapFactory.decodeFile(file.getPath(), options);
+    return options.outWidth > 0 && options.outHeight > 0
+        && (picture.width == 0 || options.outWidth == picture.width)
+        && (picture.height == 0 || options.outHeight == picture.height)
+        && (picture.sha256.isEmpty() || picture.sha256.equalsIgnoreCase(sha256File(file)));
   }
 
   private JSONArray savedGithubRepos() {
@@ -965,7 +995,8 @@ final class WallpapersStore {
 
   JSONObject collectionsJson() throws JSONException {
     JSONArray cloudOut = new JSONArray();
-    JSONObject manifest = fetchCloudManifest();
+    Catalogue current = fetchCloudManifest();
+    JSONObject manifest = current == null ? new JSONObject() : current.manifest;
     String rawBase = manifest.optString("raw_base", "").replaceAll("/+$", "");
     JSONArray sets = manifest.optJSONArray("sets");
     if (sets != null) {
@@ -975,14 +1006,26 @@ final class WallpapersStore {
         String id = s.optString("id", "");
         if (id.isEmpty()) continue;
         String into = safeFolder(s.optString("folder", id));
-        int here = countImagesIn(new File(rootDir, into));
-        List<String[]> files = cloudSetFiles(s);
-        int totalPics = files.isEmpty() ? s.optInt("count", 0) : files.size();
-        long totalBytes = s.optLong("bytes", 0);
-        if (totalBytes <= 0) {
-          for (String[] f : files) {
-            try { totalBytes += Long.parseLong(f[1]); } catch (NumberFormatException ignored) {}
+        String key = "cloud:" + id;
+        Pack pack = current.packs.get(key);
+        // Capture state before inspecting files. If a last rename races this scan,
+        // the active snapshot keeps the next poll scheduled.
+        JSONObject status = null;
+        boolean active = false;
+        synchronized (jobs) {
+          JobState job = jobs.get(key);
+          if (job != null) {
+            status = job.toJson();
+            active = job.isActive();
           }
+        }
+        List<Picture> missing = pack.missing(WallpapersStore::matchesPicture);
+        int totalPics = pack.pictures.size();
+        int here = totalPics - missing.size();
+        long totalBytes = pack.bytes;
+        long remaining = WallpaperPacks.size(missing);
+        if (active && status.optLong("total") == totalBytes) {
+          remaining = Math.min(remaining, Math.max(0, totalBytes - status.optLong("done")));
         }
         String coverRel = s.optString("cover", "");
         String coverUrl = (!rawBase.isEmpty() && !coverRel.isEmpty())
@@ -998,13 +1041,16 @@ final class WallpapersStore {
             .put("into", into)
             .put("pictures", totalPics)
             .put("bytes", totalBytes)
+            .put("remaining", remaining)
             .put("here", here)
             .put("have", totalPics > 0 && here >= totalPics)
             .put("cover_url", coverUrl)
             .put("colour_tags", s.optJSONArray("colour_tags") != null ? s.optJSONArray("colour_tags") : new JSONArray())
             .put("sizes", sizesArr);
-        JobState j = jobs.get("cloud:" + id);
-        if (j != null) item.put("job", j.toJson());
+        if (status != null && !missing.isEmpty() && !"done".equals(status.optString("state"))) {
+          status.put("done", totalBytes - remaining).put("total", totalBytes).put("saved", here);
+          item.put("job", status);
+        }
         cloudOut.put(item);
       }
     }
@@ -1027,7 +1073,7 @@ final class WallpapersStore {
           .put("have", here > 0)
           .put("pictures", here)
           .put("bytes", 0);
-      JobState j = jobs.get(id);
+      JobState j = downloadState(id);
       if (j != null) item.put("job", j.toJson());
       reposOut.put(item);
     }
@@ -1052,11 +1098,13 @@ final class WallpapersStore {
     return new JSONObject()
         .put("collections", new JSONArray())
         .put("cloud_packs", cloudOut)
+        .put("cloud_status", cloudManifestStatus)
+        .put("available_bytes", availableBytes())
         .put("github_repos", reposOut)
         .put("suggested_repos", suggested);
   }
 
-  JSONObject addGithubRepos(String rawUrls, boolean download) throws JSONException {
+  JSONObject addGithubRepos(String rawUrls, boolean download) throws JSONException, IOException {
     JSONArray saved = savedGithubRepos();
     Set<String> existing = new HashSet<>();
     for (int i = 0; i < saved.length(); i++) {
@@ -1098,7 +1146,7 @@ final class WallpapersStore {
     }
     // Persist synchronously BEFORE spawning download threads so they always find the repo entry.
     saveGithubRepos(saved);
-    for (String id : toStart) startDownload(id);
+    for (String id : toStart) startDownload(id, false);
     return new JSONObject().put("added", added).put("errors", errors).put("started", !toStart.isEmpty());
   }
 
@@ -1116,221 +1164,307 @@ final class WallpapersStore {
       }
     }
     saveGithubRepos(kept);
-    jobs.remove(id);
     return found;
   }
 
-  boolean startDownload(final String packId) {
-    JobState existing = jobs.get(packId);
-    if (existing != null && existing.isActive()) {
-      long idle = System.currentTimeMillis() - existing.lastProgressAt;
-      if (idle < STALL_TIMEOUT_MS) {
-        return true;
-      }
-      existing.timedOut.set(true);
-      existing.stop.set(true);
-      existing.abortConn();
-      existing.state = "failed";
-      existing.problem = "Download timed out — check your connection and try again.";
-    }
-    final JobState job = new JobState();
-    jobs.put(packId, job);
-    Thread watchdog = new Thread(() -> {
-      while (job.isActive() && !job.stop.get()) {
-        try {
-          Thread.sleep(2000);
-        } catch (InterruptedException ignored) {
-          return;
-        }
-        if (!job.isActive() || job.stop.get()) return;
-        long now = System.currentTimeMillis();
-        if (now - job.lastProgressAt > STALL_TIMEOUT_MS
-            || now - job.startedAt > TOTAL_JOB_TIMEOUT_MS) {
-          job.timedOut.set(true);
-          job.stop.set(true);
-          job.state = "failed";
-          job.problem = "Download timed out — check your connection and try again.";
-          job.abortConn();
-          return;
-        }
-      }
-    }, "forge-pack-watchdog");
-    watchdog.setDaemon(true);
-    watchdog.start();
-
-    new Thread(() -> {
-      try {
-        if (packId.startsWith("cloud:")) {
-          downloadCloudPack(packId.substring(6), job);
-        } else if (packId.startsWith("gh:")) {
-          downloadGithubZip(packId, job);
-        } else {
-          job.state = "failed";
-          job.problem = "Unknown pack";
-        }
-      } catch (Exception | OutOfMemoryError e) {
-        if (job.timedOut.get()) {
-          job.state = "failed";
-          job.problem = "Download timed out — check your connection and try again.";
-        } else if (job.stop.get()) {
-          job.state = "stopped";
-          job.problem = "";
-        } else {
-          job.state = "failed";
-          job.problem = e instanceof Exception
-              ? friendlyDownloadError((Exception) e)
-              : "Not enough memory for this download.";
-        }
-      } finally {
-        job.activeConn = null;
-      }
-    }, "forge-pack-dl").start();
-    return true;
+  private boolean connected() {
+    ConnectivityManager network = app.getSystemService(ConnectivityManager.class);
+    return network != null && network.getActiveNetwork() != null;
   }
 
-  private static String friendlyDownloadError(Exception e) {
-    if (e instanceof SocketTimeoutException) {
-      return "Download timed out — check your connection and try again.";
+  private long availableBytes() {
+    return Math.max(0L, rootDir.getUsableSpace() - MIN_FREE_STORAGE_BYTES);
+  }
+
+  /** Only unfinished work and failures need to survive process death. Files are the checkpoints. */
+  private void restoreDownloads() {
+    try {
+      JSONObject saved = new JSONObject(prefs.getString(KEY_DOWNLOADS, "{}"));
+      Iterator<String> keys = saved.keys();
+      while (keys.hasNext()) {
+        String id = keys.next();
+        JobState job = new JobState();
+        JSONObject entry = saved.getJSONObject(id);
+        job.restored = true;
+        job.startedAt = entry.optLong("started");
+        job.problem = entry.optString("failure");
+        if (!job.problem.isEmpty()) job.state = "failed";
+        jobs.put(id, job);
+      }
+    } catch (JSONException ignored) {
+      // The catalogue can reconstruct every installed file without this queue.
     }
-    if (e instanceof UnknownHostException || e instanceof ConnectException) {
-      return "Could not reach GitHub — check your internet connection.";
+  }
+
+  private void saveDownloadsLocked() {
+    JSONObject saved = new JSONObject();
+    try {
+      for (Map.Entry<String, JobState> entry : jobs.entrySet()) {
+        JobState job = entry.getValue();
+        if (!job.isActive() && !"failed".equals(job.state)) continue;
+        JSONObject record = new JSONObject().put("started", job.startedAt);
+        if ("failed".equals(job.state)) record.put("failure", job.problem);
+        saved.put(entry.getKey(), record);
+      }
+    } catch (JSONException impossible) {
+      throw new IllegalStateException(impossible);
     }
-    if (e instanceof HttpStatusException) {
-      int code = ((HttpStatusException) e).code;
-      if (code == 404) return "Not published yet (repository not found on GitHub).";
-      if (code == 403 || code == 429) return "GitHub rate limit reached — try again in a few minutes.";
-      return "GitHub answered HTTP " + code + ".";
+    prefs.edit().putString(KEY_DOWNLOADS, saved.toString()).commit();
+  }
+
+  int activeDownloads() {
+    synchronized (jobs) {
+      int count = 0;
+      for (JobState job : jobs.values()) if (job.isActive()) count++;
+      return count;
     }
-    String msg = e.getMessage();
-    if (msg != null && msg.contains("HTTP 404")) {
-      return "Not published yet (repository not found on GitHub).";
+  }
+
+  boolean showDownloads() {
+    synchronized (jobs) {
+      for (JobState job : jobs.values()) {
+        if (job.isActive() || "failed".equals(job.state)) return true;
+      }
+      return false;
     }
-    return (msg != null && !msg.isEmpty()) ? msg : e.getClass().getSimpleName();
+  }
+
+  private JobState downloadState(String id) {
+    synchronized (jobs) {
+      return jobs.get(id);
+    }
+  }
+
+  void resumeDownloads() {
+    synchronized (jobs) {
+      for (JobState job : jobs.values()) {
+        if (job.isActive() && !job.scheduled) {
+          startServiceLocked();
+          return;
+        }
+      }
+    }
+  }
+
+  private void startServiceLocked() {
+    try {
+      app.startForegroundService(new Intent(app, WallpaperDownloads.class));
+    } catch (IllegalStateException | SecurityException denied) {
+      for (JobState job : jobs.values()) {
+        if (job.scheduled || !job.isActive()) continue;
+        job.problem = "Open Forge and tap Retry to resume.";
+        job.state = "failed";
+      }
+      saveDownloadsLocked();
+    }
+  }
+
+  /** The bridge calls this while the user is in the app. Repeated taps join the same queue. */
+  void startDownload(String id, boolean failedOnly) throws IOException {
+    synchronized (jobs) {
+      Map<String, JobState> additions = new LinkedHashMap<>();
+      if (id.startsWith("gh:")) {
+        JobState previous = jobs.get(id);
+        if (previous == null || !previous.isActive()) additions.put(id, new JobState());
+      } else {
+        Catalogue current = catalogue;
+        boolean all = "cloud:*".equals(id);
+        if (current == null || (!all && !current.packs.containsKey(id))) {
+          throw new IOException("Refresh the wallpaper packs and try again.");
+        }
+        long required = 0;
+        for (Map.Entry<String, Pack> entry : current.packs.entrySet()) {
+          String key = entry.getKey();
+          JobState previous = jobs.get(key);
+          if (previous != null && previous.isActive()) {
+            // Restored waiting jobs have no counters until their first worker starts.
+            required += previous.total > 0 ? Math.max(0L, previous.total - previous.done)
+                : WallpaperPacks.size(entry.getValue().missing(WallpapersStore::matchesPicture));
+            continue;
+          }
+          if (!all && !key.equals(id)) continue;
+          if (failedOnly && (previous == null || !"failed".equals(previous.state))) continue;
+          Pack pack = entry.getValue();
+          List<Picture> missing = pack.missing(WallpapersStore::matchesPicture);
+          if (missing.isEmpty()) continue;
+          long bytes = WallpaperPacks.size(missing);
+          required += bytes;
+          JobState job = new JobState();
+          job.total = pack.bytes;
+          job.done = pack.bytes - bytes;
+          job.saved = pack.pictures.size() - missing.size();
+          additions.put(key, job);
+        }
+        if (!additions.isEmpty() && required > availableBytes()) {
+          throw new IOException("Free up space on this device and try again.");
+        }
+      }
+      if (additions.isEmpty()) return;
+      jobs.putAll(additions);
+      saveDownloadsLocked();
+      startServiceLocked();
+    }
+  }
+
+  /** Only a foreground service may release work to the two download threads. */
+  void runPending() {
+    synchronized (jobs) {
+      for (Map.Entry<String, JobState> entry : jobs.entrySet()) {
+        JobState job = entry.getValue();
+        if (job.scheduled || !job.isActive()) continue;
+        job.scheduled = true;
+        String id = entry.getKey();
+        workers.execute(() -> runDownload(id, job));
+      }
+    }
+  }
+
+  void networkLost() {
+    synchronized (jobs) {
+      for (Map.Entry<String, JobState> entry : jobs.entrySet()) {
+        if (entry.getKey().startsWith("cloud:")) entry.getValue().interruptTransfer();
+      }
+    }
+  }
+
+  private void runDownload(String id, JobState job) {
+    synchronized (jobs) {
+      if (jobs.get(id) != job || job.stop.get()) return;
+      job.touch();
+      if (job.startedAt == 0) job.startedAt = job.lastProgressAt;
+      job.state = "downloading";
+      saveDownloadsLocked();
+    }
+    ScheduledFuture<?> watch = watchdog.scheduleWithFixedDelay(() -> {
+      long now = System.currentTimeMillis();
+      boolean stalled = now - job.lastProgressAt > STALL_TIMEOUT_MS;
+      if (now - job.startedAt > TOTAL_JOB_TIMEOUT_MS || (stalled && !id.startsWith("cloud:"))) {
+        job.timedOut.set(true);
+        job.cancel();
+        job.abortConn();
+      } else if (stalled) {
+        job.interruptTransfer();
+      }
+    }, 2, 2, TimeUnit.SECONDS);
+    String failure = "";
+    boolean offline = false;
+    try {
+      if (System.currentTimeMillis() - job.startedAt > TOTAL_JOB_TIMEOUT_MS) {
+        throw new SocketTimeoutException();
+      }
+      if (id.startsWith("cloud:")) {
+        Catalogue current = fetchCloudManifest();
+        Pack pack = current == null ? null : current.packs.get(id);
+        if (pack == null) throw new HttpStatusException(404);
+        if (job.restored) {
+          // A killed process cannot run the transfer's finally block.
+          synchronized (job) {
+            job.check();
+            File[] parts = pack.directory.listFiles((dir, name) ->
+                name.startsWith(".download-") && name.endsWith(".part"));
+            if (parts != null) for (File part : parts) part.delete();
+          }
+        }
+        WallpaperPacks.download(pack, job, MIN_FREE_STORAGE_BYTES,
+            WallpapersStore::matchesPicture, WallpaperPacks::fetch);
+      } else {
+        downloadGithubZip(id, job);
+      }
+    } catch (Exception | OutOfMemoryError error) {
+      failure = friendlyDownloadError(error);
+      offline = error instanceof IOException && id.startsWith("cloud:")
+          && WallpaperPacks.transientFailure((IOException) error) && !connected();
+    } finally {
+      watch.cancel(false);
+      job.activeConn = null;
+      synchronized (jobs) {
+        if (jobs.get(id) == job) {
+          if (job.timedOut.get()) failure = "Download timed out. Tap Retry to resume.";
+          job.problem = failure;
+          job.state = failure.isEmpty() ? "done" : "failed";
+          if (offline) {
+            // One exhausted retry budget is enough when there is no network.
+            for (Map.Entry<String, JobState> entry : jobs.entrySet()) {
+              JobState pending = entry.getValue();
+              if (entry.getKey().startsWith("cloud:") && "waiting".equals(pending.state)) {
+                pending.cancel();
+                pending.problem = failure;
+                pending.state = "failed";
+              }
+            }
+          }
+          saveDownloadsLocked();
+        }
+      }
+    }
+  }
+
+  private static String friendlyDownloadError(Throwable error) {
+    if (error instanceof OutOfMemoryError) return "Not enough memory for this download.";
+    if (error instanceof WallpaperPacks.StorageException) return "Free up space and tap Retry.";
+    if (error instanceof WallpaperPacks.PictureException) return "Picture could not be verified. Try again later.";
+    if (error instanceof HttpStatusException) {
+      int code = ((HttpStatusException) error).code;
+      if (code == 404) return "Some files are unavailable. Try again later.";
+      if (code == 403 || code == 429) return "GitHub is busy. Try again in a few minutes.";
+      return "The server could not send the files. Try again later.";
+    }
+    if (error instanceof SocketTimeoutException) return "Download timed out. Tap Retry to resume.";
+    if (error instanceof IOException) return "Download interrupted. Check your connection and tap Retry.";
+    return "Could not finish this download. Tap Retry to resume.";
   }
 
   void stopDownload(String packId) {
-    JobState j = jobs.get(packId);
-    if (j != null) {
-      j.stop.set(true);
-      j.state = "stopped";
-      new Thread(j::abortConn, "forge-pack-stop").start();
+    synchronized (jobs) {
+      for (Map.Entry<String, JobState> entry : jobs.entrySet()) {
+        String id = entry.getKey();
+        if (!id.equals(packId) && !("cloud:*".equals(packId) && id.startsWith("cloud:"))) continue;
+        JobState job = entry.getValue();
+        if (!job.isActive()) continue;
+        job.cancel();
+        // Detach the cancelled worker before a new tap can reuse this ID.
+        JobState stopped = new JobState();
+        stopped.state = "stopped";
+        entry.setValue(stopped);
+        if (job.activeConn != null) new Thread(job::abortConn, "forge-pack-stop").start();
+      }
+      saveDownloadsLocked();
     }
   }
 
   void removePack(String packId) {
-    stopDownload(packId);
-    String into = null;
-    if (packId.startsWith("cloud:")) {
-      String rawId = packId.substring(6);
-      JSONArray sets = fetchCloudManifest().optJSONArray("sets");
-      if (sets != null) {
-        for (int i = 0; i < sets.length(); i++) {
-          JSONObject s = sets.optJSONObject(i);
-          if (s != null && rawId.equals(s.optString("id"))) {
-            into = safeFolder(s.optString("folder", rawId));
+    synchronized (jobs) {
+      stopDownload(packId);
+      File directory = null;
+      if (packId.startsWith("cloud:")) {
+        Catalogue current = catalogue;
+        Pack pack = current == null ? null : current.packs.get(packId);
+        if (pack == null) return;
+        directory = pack.directory;
+        for (Picture picture : pack.pictures) picture.file.delete();
+      } else if (packId.startsWith("gh:")) {
+        JSONArray saved = savedGithubRepos();
+        for (int i = 0; i < saved.length(); i++) {
+          JSONObject repo = saved.optJSONObject(i);
+          if (repo != null && packId.equals(repo.optString("id"))) {
+            directory = new File(rootDir, safeFolder(repo.optString("into", packId)));
             break;
           }
         }
       }
-      if (into == null) into = safeFolder(rawId);
-    } else if (packId.startsWith("gh:")) {
-      JSONArray saved = savedGithubRepos();
-      for (int i = 0; i < saved.length(); i++) {
-        JSONObject r = saved.optJSONObject(i);
-        if (r != null && packId.equals(r.optString("id"))) {
-          into = safeFolder(r.optString("into", packId));
-          break;
-        }
-      }
-    }
-    if (into == null || into.isEmpty()) return;
-    File dir = new File(rootDir, into);
-    if (dir.isDirectory()) {
-      File[] files = dir.listFiles();
+      if (directory == null) return;
+      File[] files = directory.listFiles();
       if (files != null) {
-        for (File f : files) {
-          String fn = f.getName();
-          if (f.isFile() && (isImageName(fn) || fn.endsWith(".part"))) f.delete();
+        for (File file : files) {
+          String name = file.getName();
+          if (file.isFile() && (name.endsWith(".part")
+              || (packId.startsWith("gh:") && isImageName(name)))) file.delete();
         }
       }
-      dir.delete();
+      directory.delete();
+      jobs.remove(packId);
+      saveDownloadsLocked();
     }
-    jobs.remove(packId);
-  }
-
-  private void downloadCloudPack(String id, JobState job) throws Exception {
-    JSONObject manifest = fetchCloudManifest();
-    String rawBase = manifest.optString("raw_base", "").replaceAll("/+$", "");
-    JSONArray sets = manifest.optJSONArray("sets");
-    JSONObject target = null;
-    if (sets != null) {
-      for (int i = 0; i < sets.length(); i++) {
-        JSONObject s = sets.optJSONObject(i);
-        if (s != null && id.equals(s.optString("id"))) {
-          target = s;
-          break;
-        }
-      }
-    }
-    if (target == null) throw new IOException("Pack not found in cloud catalog");
-    String into = safeFolder(target.optString("folder", id));
-    File destDir = new File(rootDir, into);
-    destDir.mkdirs();
-
-    List<String[]> files = cloudSetFiles(target);
-    if (files.isEmpty()) throw new IOException("Pack has no downloadable files");
-    if (!isAllowedRemoteHost(rawBase)) throw new IOException("Unsupported cloud pack host");
-
-    if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
-    job.state = "downloading";
-    job.touch();
-    long total = target.optLong("bytes", 0);
-    if (total <= 0) {
-      for (String[] f : files) {
-        try { total += Long.parseLong(f[1]); } catch (NumberFormatException ignored) {}
-      }
-    }
-    job.total = total;
-    int skipped = 0;
-    for (String[] entry : files) {
-      if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
-      String relPath = entry[0].replaceAll("^/+", "");
-      String fname = new File(relPath).getName();
-      if (fname.isEmpty() || !isImageName(fname)) continue;
-      File out = new File(destDir, fname);
-      if (out.isFile() && out.length() > 0) {
-        job.done += out.length();
-        job.saved++;
-        job.touch();
-        continue;
-      }
-      String url = rawBase + "/" + relPath;
-      if (!isAllowedRemoteHost(url)) continue;
-      if (destDir.getUsableSpace() < MIN_FREE_STORAGE_BYTES) {
-        throw new IOException("Device storage is almost full — free space needed to finish download.");
-      }
-      try {
-        if (!httpDownloadToFile(url, out, MAX_IMAGE_BYTES, job)) {
-          skipped++;
-          continue;
-        }
-        job.saved++;
-        job.touch();
-      } catch (HttpStatusException e) {
-        if (e.code == 404) {
-          skipped++;
-          continue;
-        }
-        throw e;
-      }
-    }
-    if (job.saved == 0 && skipped > 0) {
-      throw new HttpStatusException(404, "Not published yet (files missing on GitHub).");
-    }
-    if (skipped > 0) {
-      job.problem = skipped + " picture(s) unavailable.";
-    }
-    job.state = "done";
   }
 
   private void downloadGithubZip(String id, JobState job) throws Exception {
@@ -1351,7 +1485,7 @@ final class WallpapersStore {
 
   private void downloadZipInto(String urlStr, File destDir, JobState job) throws Exception {
     if (!isAllowedRemoteHost(urlStr)) throw new IOException("Only GitHub HTTPS downloads are allowed");
-    if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
+    job.check();
     job.state = "downloading";
     job.touch();
     HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
@@ -1359,15 +1493,10 @@ final class WallpapersStore {
     c.setReadTimeout(READ_TIMEOUT_MS);
     c.setInstanceFollowRedirects(true);
     job.activeConn = c;
-    if (job.stop.get()) {
-      c.disconnect();
-      job.activeConn = null;
-      job.state = job.timedOut.get() ? "failed" : "stopped";
-      return;
-    }
     try {
+      job.check();
       int code = c.getResponseCode();
-      if (code != 200) throw new HttpStatusException(code, "GitHub answered HTTP " + code);
+      if (code != 200) throw new HttpStatusException(code);
       job.touch();
       long len = c.getContentLengthLong();
       if (len > MAX_ZIP_BYTES) throw new IOException("Repository archive exceeds 4 GB safety limit");
@@ -1379,7 +1508,7 @@ final class WallpapersStore {
       try (ZipInputStream zis = new ZipInputStream(capped)) {
         ZipEntry entry;
         while ((entry = zis.getNextEntry()) != null) {
-          if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
+          job.check();
           long readNow = capped.bytesRead();
           if (readNow != job.done) {
             job.done = readNow;
@@ -1391,9 +1520,9 @@ final class WallpapersStore {
           boolean keep = !base.isEmpty() && !base.startsWith(".") && isImageName(base)
               && job.saved < MAX_REPO_IMAGES;
           if (keep && destDir.getUsableSpace() < MIN_FREE_STORAGE_BYTES) {
-            throw new IOException("Device storage is almost full — free space needed to finish import.");
+            throw new WallpaperPacks.StorageException();
           }
-          File part = keep ? new File(destDir, "." + base + ".part") : null;
+          File part = keep ? File.createTempFile(".import-", ".part", destDir) : null;
           FileOutputStream partOut = null;
           byte[] head = new byte[12];
           int headLen = 0;
@@ -1408,7 +1537,7 @@ final class WallpapersStore {
           try {
             int n;
             while ((n = zis.read(buf)) > 0) {
-              if (job.stop.get()) { job.state = job.timedOut.get() ? "failed" : "stopped"; return; }
+              job.check();
               totalDecompressed += n;
               job.done = capped.bytesRead();
               job.touch();
@@ -1454,7 +1583,9 @@ final class WallpapersStore {
               job.touch();
               continue;
             }
-            if (part.renameTo(out)) {
+            synchronized (job) {
+              job.check();
+              if (!part.renameTo(out)) throw new WallpaperPacks.StorageException();
               renamed = true;
               job.saved++;
               job.touch();
@@ -1471,7 +1602,6 @@ final class WallpapersStore {
       }
       job.done = capped.bytesRead();
       job.touch();
-      job.state = "done";
     } finally {
       job.activeConn = null;
       c.disconnect();
@@ -1496,91 +1626,21 @@ final class WallpapersStore {
     return null;
   }
 
-  private static boolean httpDownloadToFile(String urlStr, File dest, int maxBytes, JobState job) throws IOException {
-    if (!urlStr.startsWith("https://")) throw new IOException("HTTPS required");
-    if (job.stop.get()) throw new IOException("stopped");
-    HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-    c.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    c.setReadTimeout(READ_TIMEOUT_MS);
-    c.setInstanceFollowRedirects(true);
-    job.activeConn = c;
-    if (job.stop.get()) {
-      c.disconnect();
-      job.activeConn = null;
-      throw new IOException("stopped");
-    }
-    File part = new File(dest.getParentFile(), "." + dest.getName() + ".part");
-    boolean renamed = false;
+  private static byte[] httpGetBytes(String urlStr, int maxBytes) throws IOException {
+    if (!isAllowedRemoteHost(urlStr)) throw new IOException("Unsupported wallpaper source");
+    HttpURLConnection connection = (HttpURLConnection) new URL(urlStr).openConnection();
+    connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+    connection.setReadTimeout(READ_TIMEOUT_MS);
+    connection.setInstanceFollowRedirects(false);
     try {
-      int code = c.getResponseCode();
-      if (code != 200) throw new HttpStatusException(code, "HTTP " + code);
-      job.touch();
-      long len = c.getContentLengthLong();
-      if (len > maxBytes) throw new IOException("file too large");
-      byte[] head = new byte[12];
-      int headLen = 0;
-      long total = 0;
-      try (InputStream in = new CappedInputStream(c.getInputStream(), maxBytes, job.stop);
-           FileOutputStream fos = new FileOutputStream(part)) {
-        byte[] buf = new byte[32768];
-        int n;
-        while ((n = in.read(buf)) > 0) {
-          total += n;
-          if (total > maxBytes) throw new IOException("file too large");
-          if (headLen < head.length) {
-            int take = Math.min(n, head.length - headLen);
-            System.arraycopy(buf, 0, head, headLen, take);
-            headLen += take;
-          }
-          fos.write(buf, 0, n);
-          job.done += n;
-          job.touch();
-        }
-      }
-      if (headLen < 12 || !hasImageMagic(head)) {
-        return false;
-      }
-      renamed = part.renameTo(dest);
-      return renamed;
-    } finally {
-      job.activeConn = null;
-      c.disconnect();
-      if (!renamed) part.delete();
-    }
-  }
-
-  private static byte[] httpGetBytes(String urlStr, int maxBytes, AtomicBoolean stop, JobState job) throws IOException {
-    if (!urlStr.startsWith("https://")) throw new IOException("HTTPS required");
-    HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
-    c.setConnectTimeout(CONNECT_TIMEOUT_MS);
-    c.setReadTimeout(READ_TIMEOUT_MS);
-    c.setInstanceFollowRedirects(true);
-    if (job != null) job.activeConn = c;
-    try {
-      int code = c.getResponseCode();
-      if (code != 200) throw new HttpStatusException(code, "HTTP " + code);
-      if (job != null) job.touch();
-      long len = c.getContentLengthLong();
-      if (len > maxBytes) throw new IOException("file too large");
-      try (InputStream in = new CappedInputStream(c.getInputStream(), maxBytes, stop)) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[16384];
-        int total = 0;
-        int n;
-        while ((n = in.read(buf)) > 0) {
-          total += n;
-          if (total > maxBytes) throw new IOException("file too large");
-          out.write(buf, 0, n);
-          if (job != null) {
-            job.done += n;
-            job.touch();
-          }
-        }
-        return out.toByteArray();
+      int code = connection.getResponseCode();
+      if (code != 200) throw new HttpStatusException(code);
+      if (connection.getContentLengthLong() > maxBytes) throw new IOException("file too large");
+      try (InputStream input = connection.getInputStream()) {
+        return readAll(input, maxBytes);
       }
     } finally {
-      if (job != null) job.activeConn = null;
-      c.disconnect();
+      connection.disconnect();
     }
   }
 

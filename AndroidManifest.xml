@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="app.forge.phone" android:versionCode="31" android:versionName="0.31">
+    package="app.forge.phone" android:versionCode="32" android:versionName="0.32">
   <queries><package android:name="com.limelight.noir" /></queries>
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
   <uses-permission android:name="android.permission.INTERNET" />
@@ -18,6 +18,7 @@
   <uses-permission android:name="android.permission.SET_WALLPAPER" />
   <!-- Forge Link (task 2159): keep encrypted P2P game-streaming & hub tunnels alive in background -->
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
@@ -171,5 +172,7 @@
       <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_music" />
     </receiver>
+    <service android:name="app.forge.phone.WallpaperDownloads" android:exported="false"
+        android:foregroundServiceType="dataSync" />
   </application>
 </manifest>

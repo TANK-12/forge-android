@@ -105,6 +105,11 @@ public final class WallpapersActivity extends Activity {
     web.loadUrl(startUrlFor(getIntent()));
   }
 
+  @Override protected void onResume() {
+    super.onResume();
+    store.resumeDownloads();
+  }
+
   @Override protected void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
     setIntent(intent);
@@ -118,10 +123,13 @@ public final class WallpapersActivity extends Activity {
       String pane = intent.getStringExtra("pane");
       if (CustomWidget.ACTION_EDIT.equals(action) || "studio".equals(pane) || "widgets".equals(pane)) {
         hash = "#widgets";
+      } else if ("collections".equals(pane)) {
+        hash = "#collections";
       } else if ("particles".equals(pane)) {
         hash = "#particles";
       }
     }
+    if (hash.isEmpty() && store.showDownloads()) hash = "#collections";
     return "https://" + HOST + "/?standalone=1" + hash;
   }
 
@@ -443,7 +451,8 @@ public final class WallpapersActivity extends Activity {
 
     @JavascriptInterface public String packAction(String packId, String action) {
       try {
-        if ("get".equals(action)) store.startDownload(packId);
+        if ("get".equals(action)) store.startDownload(packId, false);
+        else if ("retry".equals(action)) store.startDownload(packId, true);
         else if ("stop".equals(action)) store.stopDownload(packId);
         else if ("remove".equals(action)) store.removePack(packId);
         else if ("forget".equals(action)) store.forgetGithubRepo(packId);

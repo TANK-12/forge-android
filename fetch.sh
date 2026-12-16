@@ -39,5 +39,6 @@ fi
 yes | "$SM" --sdk_root="$SDK" --licenses >/dev/null || true
 # its progress bar redraws one line with carriage returns: keep the last words only
 "$SM" --sdk_root="$SDK" "${want[@]}" | tr '\r' '\n' | grep -v -e '^\[' -e '^ *$' | tail -3 || true
+FORGE_ANDROID="$TOOLS" "$(dirname "$0")/lock_adb.sh"
 chmod +x "$SDK/build-tools/34.0.0/"* 2>/dev/null || true
 ls "$SDK"
